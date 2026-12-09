@@ -33,6 +33,43 @@ folder is a sample frame.
 Raspberry Pi OS 13 "Trixie", 32-bit (Raspbian), kernel 6.18 `rpi-v6`. The Pi boots to a
 **text console without the desktop** to save CPU and memory (see [Tuning](#tuning)).
 
+## SD card
+
+- **Current card:** SanDisk 32 GB (`SL32G`, made 05/2016, before the A1 rating existed).
+- **The B+'s card reader is the speed limit.** It runs the card at 50 MHz "high-speed", 4-bit,
+  so about **25 MB/s maximum** for any card. Small 4 KB reads measured ~2 MB/s (~500 reads/s).
+- **Space used (2026-12-09):** about **3.9 GB** (3.8 GB system, 98 MB boot), most of it
+  programs in `/usr`. It grows very little: logs are capped at 64 MB, there's no swap file, no
+  video is stored, and the planned LED reader's data would be under 1 MB a year.
+- **Reclaimable if ever needed:** `sudo apt clean` (~126 MB), the unused `rpi-v7` and `rpi-v8`
+  kernels, and the desktop packages (~1 GB+).
+
+### Recommended replacement card
+
+| Card | Part number | Verdict |
+|---|---|---|
+| **Kingston Industrial microSD 8 GB** | `SDCIT2/8GB` (`SDCIT2/8GBSP` without adapter) | **First choice.** A1, U3, V30; pSLC flash, ~1,920 TB written endurance; −40 to 85 °C; 3-year warranty |
+| Transcend Industrial 8 GB (USD410M) | `TS8GUSD410M` | Alternative. A1, industrial MLC, but only U1 (lower rated speeds) |
+| SanDisk Industrial 8 GB | (various) | Avoid: not A1-rated |
+
+- **Size:** 8 GB fits with ~3 GB to spare. 16 GB leaves room for a future OS upgrade.
+- **Expect a modest gain, not a dramatic one.** Booting and loading programs is mostly small
+  random reads, which A1 guarantees a minimum rate for. Sequential ratings (80–100 MB/s) are
+  wasted behind the 25 MB/s reader.
+- **A good 32 GB A1/A2 card** (Raspberry Pi's own, or Samsung PRO Endurance) performs about the
+  same on this Pi, is often cheaper, and needs no shrinking. The Kingston's advantages are
+  endurance and its industrial-grade build, which suit an always-on device.
+
+### Moving to a smaller card
+
+The system partition was expanded to fill the 32 GB card, so a byte-for-byte image won't fit a
+smaller one. Options:
+
+1. **Clone on the Pi**, with the new card in a USB card reader, using a tool that copies files
+   rather than the raw card.
+2. **Shrink the image on a Linux machine** (e.g. PiShrink), then write it to the new card.
+3. **Fresh install** with Raspberry Pi Imager, then reapply the setup described in this README.
+
 ## Access
 
 | Account | Purpose | Login |
