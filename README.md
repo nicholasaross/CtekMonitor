@@ -122,10 +122,11 @@ scp -i ~\.ssh\ctek-pi_claude pi-camera-stream.py pi-camera-stream.service claude
 ```
 
 ```powershell
-ssh -i ~\.ssh\ctek-pi_claude claude@ctek-pi "sudo install -m 755 /tmp/pi-camera-stream.py /usr/local/bin/ && sudo install -m 644 /tmp/pi-camera-stream.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl reboot"
+ssh -i ~\.ssh\ctek-pi_claude claude@ctek-pi "sudo systemctl stop pi-camera-stream && sudo install -m 755 /tmp/pi-camera-stream.py /usr/local/bin/ && sudo install -m 644 /tmp/pi-camera-stream.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl start pi-camera-stream"
 ```
 
-Reboot rather than `systemctl restart`; see [Known issues](#known-issues).
+The stream is stopped **before** `daemon-reload`, so systemd's reload doesn't overrun the
+watchdog. See [Known issues](#known-issues).
 
 ## Tuning
 
@@ -140,21 +141,45 @@ Changes made to cut boot time and free memory and CPU:
 | NFS services off (port 111 closed) | `systemctl disable --now rpcbind.socket rpcbind.service nfs-blkmap.service nfs-client.target` | `sudo systemctl enable --now rpcbind.socket nfs-client.target` |
 | Persistent logs | `/etc/systemd/journald.conf.d/90-persistent-storage.conf`: `Storage=persistent`, `SystemMaxUse=64M`, `SyncIntervalSec=30s` | Delete the file, then `sudo systemctl restart systemd-journald` |
 
-Before these changes: boot took ~6½ minutes, and ~186 MB of memory was free with the desktop
-running. Removing the desktop alone raised that to ~268 MB and roughly doubled the idle CPU.
+Effect, measured on 2026-12-09:
 
-The 40 pending package updates on 2026-12-09 were security and bug fixes (OpenSSL, glibc, D-Bus,
-wpa_supplicant, ffmpeg and WiFi firmware for other chips). None were kernel, boot firmware or
-camera updates.
+| | Before (desktop, auto-login, cloud-init) | After |
+|---|---|---|
+| Boot (`systemd-analyze`) | 6 min 28 s | 5 min 9 s |
+| Camera ready after its service starts | ~4 min | ~15 s |
+| Stream available after power-on | ~6½–10 min | ~5 min |
+| Free memory (`available`) | 186 MB | 278 MB |
+| Idle CPU with the stream running | ~23% | ~46% |
+
+The biggest remaining boot items are `NetworkManager.service` (~2¾ min), `rpi-resize-swap-file`
+(~50 s) and the SD card itself (~45 s).
+
+The 40 package updates installed on 2026-12-09 were security and bug fixes (OpenSSL, glibc,
+D-Bus, wpa_supplicant, ffmpeg and WiFi firmware for other chips). None were kernel, boot firmware
+or camera updates. The first two attempts were cut short by watchdog resets (see
+[Known issues](#known-issues)). With the stream stopped, they completed cleanly.
+
+The WiFi settings live in NetworkManager's own netplan file
+(`/etc/netplan/90-NM-<uuid>.yaml`), so they don't depend on cloud-init.
 
 ## Known issues
 
-- **Stopping the camera can freeze the Pi.** Restarting `pi-camera-stream` while it was streaming
-  hung the Pi until the hardware watchdog (1 minute) rebooted it. Prefer a full reboot. Logs now
-  persist, so after an unexpected reboot the previous boot's log can be read:
-  `sudo journalctl -b -1 -e`.
-- **Slow start-up.** Allow up to ~10 minutes after power-on: about 6 minutes to boot before
-  tuning, then a few minutes for Picamera2 to start the camera.
+- **The watchdog resets the Pi if `systemctl daemon-reload` runs while it's busy.**
+  - **The watchdog:** Raspberry Pi OS enables the hardware watchdog with `RuntimeWatchdogSec=1m`
+    (`/usr/lib/systemd/system.conf.d/40-rpi-enable-watchdog.conf`).
+  - **Reloads are slow:** on this B+, every `daemon-reload` takes **~25–35 s even when idle**,
+    because systemd re-runs about 20 generators.
+  - **Load pushes it past the limit:** with the camera stream also using the CPU, a reload can
+    pass 60 s, and the watchdog hard-resets the Pi. Note that `systemctl enable`/`disable`,
+    `raspi-config` and many package installers reload too.
+  - **Every unexplained reboot so far was this.** Logs persist, so after an unexpected reboot
+    check `sudo journalctl -b -1 -e`. If the log ends at `Reloading...`, it was the watchdog.
+  - **Rule:** stop the stream first (`sudo systemctl stop pi-camera-stream`) before running `apt`
+    upgrades, enabling or disabling services, or using `raspi-config`. Start it again afterwards,
+    or reboot.
+  - **Possible permanent fix (not applied):** raise the limit, e.g. a
+    `/etc/systemd/system.conf.d/50-watchdog.conf` with `[Manager]` and `RuntimeWatchdogSec=3min`.
+- **Slow start-up.** Allow ~5 minutes after power-on for the stream to appear.
 - **WiFi roaming.** The adapter regularly switches between mesh access points. This is harmless,
   but it can drop SSH sessions. Run long jobs on the Pi with `systemd-run` or `nohup`.
 - **CPU-bound.** The stream process uses ~40–50% of the single core with no viewers. A Pi Zero 2 W
