@@ -1,0 +1,18 @@
+[Unit]
+Description=Pi camera live MJPEG stream (http://<host>:8000)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=camstream
+Group=video
+# Override the defaults in the script here if wanted:
+Environment=STREAM_WIDTH=640 STREAM_HEIGHT=480 STREAM_FPS=10 STREAM_PORT=8000 STREAM_SENSOR_MODE=1296x972
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/local/bin/pi-camera-stream.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
