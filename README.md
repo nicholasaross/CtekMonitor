@@ -18,6 +18,7 @@ folder is a sample frame.
 |---|---|---|
 | `pi-camera-stream.py` | `/usr/local/bin/pi-camera-stream.py` | Picamera2 capture + hardware MJPEG encoder + small HTTP server |
 | `pi-camera-stream.service` | `/etc/systemd/system/pi-camera-stream.service` | systemd unit: starts the stream on boot, restarts it if it crashes |
+| `tools/nm-netplan-to-keyfile.sh` | `/root/nm-netplan-to-keyfile.sh` (one-off, already run) | Moves the WiFi connection from netplan to a native NetworkManager keyfile, rolling back automatically if WiFi doesn't reconnect (see [Tuning](#tuning)) |
 
 ## Hardware
 
@@ -25,7 +26,7 @@ folder is a sample frame.
 - **Camera:** Raspberry Pi Camera v1.3 (OmniVision OV5647 sensor)
   - **Cable at the Pi end** (the CAMERA connector, between HDMI and the audio jack): the silver contacts face the HDMI port.
   - **Cable at the camera end:** the silver contacts face the camera's circuit board. It was originally fitted the wrong way round here, so the camera wasn't detected.
-- **Network:** D-Link USB WiFi adapter (Ralink rt2800usb driver, MAC `00:26:5A:7F:AA:5B`). The B+ has no built-in WiFi. The Pi gets its address by DHCP (last seen at `192.168.1.116`), and the hostname resolves as `ctek-pi` / `ctek-pi.lan`.
+- **Network:** D-Link USB WiFi adapter (Ralink rt2800usb driver, MAC `00:26:5A:7F:AA:5B`). The B+ has no built-in WiFi. The Pi gets its address by DHCP (last seen at `192.168.1.116`), and the hostname resolves as `ctek-pi` / `ctek-pi.lan`. The WiFi profile is the NetworkManager keyfile `/etc/NetworkManager/system-connections/<network name>.nmconnection` (not netplan; see [Tuning](#tuning)).
 
 ## Operating system
 
@@ -140,35 +141,46 @@ Changes made to cut boot time and free memory and CPU:
 | Desktop display tests off | `systemctl disable rp1-test glamor-test` | `sudo systemctl enable rp1-test glamor-test` |
 | NFS services off (port 111 closed) | `systemctl disable --now rpcbind.socket rpcbind.service nfs-blkmap.service nfs-client.target` | `sudo systemctl enable --now rpcbind.socket nfs-client.target` |
 | Persistent logs | `/etc/systemd/journald.conf.d/90-persistent-storage.conf`: `Storage=persistent`, `SystemMaxUse=64M`, `SyncIntervalSec=30s` | Delete the file, then `sudo systemctl restart systemd-journald` |
+| Swap: plain zram, `rpi-swap` replaced | `rpi-swap-generator` masked (`/etc/systemd/system-generators/rpi-swap-generator -> /dev/null`). Static config in `/etc/systemd/zram-generator.conf.d/20-rpi-swap-zram0-ctrl.conf`: zram0, size = RAM (426 MB), zstd, priority 100, no backing file. `/var/swap` deleted. | Delete both files and reboot. `rpi-swap` recreates `/var/swap`. |
+| WiFi as a native NetworkManager keyfile, not netplan | `tools/nm-netplan-to-keyfile.sh`: `/etc/NetworkManager/system-connections/<network name>.nmconnection`. `/etc/netplan/` is empty; the original is in `/root/netplan-backup/`. | Copy the backup into `/etc/netplan/`, delete the keyfile, then `sudo systemctl restart NetworkManager` (stream stopped first) |
+
+**Why the swap and WiFi changes help.** Each `systemctl daemon-reload` re-runs about 20
+systemd generators. On this B+ just starting a program takes ~1 s, and `rpi-swap-generator`
+took **14 s**, because it starts Python. `rpi-swap` also re-sized and re-initialised the
+`/var/swap` writeback file at every boot (`rpi-resize-swap-file`, ~48 s), using Python and Perl,
+yet nothing was ever written back to it. Separately, Raspberry Pi OS's NetworkManager (built with
+netplan support) runs a netplan "split/dedup" pass at every start while any netplan-generated
+connection exists. Each pass is `netplan generate` plus a `daemon-reload`, three of them, which
+added ~2 minutes to boot. With no netplan connections it does just one.
 
 Effect, measured on 2026-12-09:
 
-| | Before (desktop, auto-login, cloud-init) | After |
-|---|---|---|
-| Boot (`systemd-analyze`) | 6 min 28 s | 5 min 9 s |
-| Camera ready after its service starts | ~4 min | ~15 s |
-| Stream available after power-on | ~6½–10 min | ~5 min |
-| Free memory (`available`) | 186 MB | 278 MB |
-| Idle CPU with the stream running | ~23% | ~46% |
+| | Original (desktop, auto-login, cloud-init) | After service trimming | After swap + WiFi changes |
+|---|---|---|---|
+| Boot (`systemd-analyze`) | 6 min 28 s | 5 min 9 s | **2 min 44 s** |
+| `NetworkManager.service` at boot | 2 min 20 s | 2 min 46 s | **1 min 2 s** |
+| systemd reloads at boot | 3 × 30–45 s | 3 × 30–45 s | **1 × 22 s** |
+| Camera ready after its service starts | ~4 min | ~15 s | ~20 s |
+| Stream available after power-on | ~6½–10 min | ~5 min | **~3 min** |
+| Free memory (`available`) | 186 MB | 278 MB | 281 MB |
+| Idle CPU with the stream running | ~23% | ~46% | ~46% |
 
-The biggest remaining boot items are `NetworkManager.service` (~2¾ min), `rpi-resize-swap-file`
-(~50 s) and the SD card itself (~45 s).
+The biggest remaining boot items are `NetworkManager.service` (~1 min, of which ~22 s is its
+one remaining netplan reload) and the SD card itself (~35 s).
 
 The 40 package updates installed on 2026-12-09 were security and bug fixes (OpenSSL, glibc,
 D-Bus, wpa_supplicant, ffmpeg and WiFi firmware for other chips). None were kernel, boot firmware
 or camera updates. The first two attempts were cut short by watchdog resets (see
 [Known issues](#known-issues)). With the stream stopped, they completed cleanly.
 
-The WiFi settings live in NetworkManager's own netplan file
-(`/etc/netplan/90-NM-<uuid>.yaml`), so they don't depend on cloud-init.
-
 ## Known issues
 
 - **The watchdog resets the Pi if `systemctl daemon-reload` runs while it's busy.**
   - **The watchdog:** Raspberry Pi OS enables the hardware watchdog with `RuntimeWatchdogSec=1m`
     (`/usr/lib/systemd/system.conf.d/40-rpi-enable-watchdog.conf`).
-  - **Reloads are slow:** on this B+, every `daemon-reload` takes **~25–35 s even when idle**,
-    because systemd re-runs about 20 generators.
+  - **Reloads are slow:** on this B+, every `daemon-reload` takes **~10–20 s** because systemd
+    re-runs about 17 generators. That's down from ~25–45 s before `rpi-swap-generator` was masked
+    (see [Tuning](#tuning)).
   - **Load pushes it past the limit:** with the camera stream also using the CPU, a reload can
     pass 60 s, and the watchdog hard-resets the Pi. Note that `systemctl enable`/`disable`,
     `raspi-config` and many package installers reload too.
@@ -179,7 +191,7 @@ The WiFi settings live in NetworkManager's own netplan file
     or reboot.
   - **Possible permanent fix (not applied):** raise the limit, e.g. a
     `/etc/systemd/system.conf.d/50-watchdog.conf` with `[Manager]` and `RuntimeWatchdogSec=3min`.
-- **Slow start-up.** Allow ~5 minutes after power-on for the stream to appear.
+- **Slow start-up.** Allow ~3 minutes after power-on for the stream to appear.
 - **WiFi roaming.** The adapter regularly switches between mesh access points. This is harmless,
   but it can drop SSH sessions. Run long jobs on the Pi with `systemd-run` or `nohup`.
 - **CPU-bound.** The stream process uses ~40–50% of the single core with no viewers. A Pi Zero 2 W
