@@ -404,25 +404,38 @@ closer access point, or building with ESP-IDF directly, where the TCP buffers ca
 python tools/measure-stream.py -t 60 --save shots
 ```
 
-### Results so far
+### Results
 
-ESP32 figures were measured on 2026-12-10. The Pi was off the network that day, so its figures
-come from the measurements earlier in this README, not from a side-by-side run.
+Measured on 2026-12-10 with the two cameras side by side, pointed at the same corner of a room
+lit by a lamp and fading daylight. The stream figures come from two 60 s `measure-stream.py`
+runs that read both cameras at the same time; where there are two numbers, they are run 1 / run 2.
+During both runs a Chrome tab on the PC was also watching the ESP32, so it was serving two
+viewers while the Pi served one.
 
 | | Raspberry Pi 1 B+ (`ctek-pi`) | ESP32-S3 (`ctek-esp32`) |
 |---|---|---|
 | Camera sensor | OV5647, 5 MP, read out at 1296×972 and scaled down | GC0308, 0.3 MP, 640×480 is its full resolution |
-| JPEG encoding | Pi's hardware encoder | Software on the ESP32: ~83 ms per frame, ~85% of one core |
+| JPEG encoding | Pi's hardware encoder | Software on the ESP32: ~83 ms per frame alone, ~90 ms with two viewers |
 | Stream | 640×480 | 640×480 |
-| Frames made | ~9–10 fps | 10 fps (11.4 fps maximum) |
-| Frame size | ~20 KB | ~22 KB (quality 50) |
-| One viewer receives | ~9–10 fps, ~200 KB/s | **7.8 fps**, ~170 KB/s |
+| Frames made | ~9–10 fps | 10 fps alone (11.4 fps maximum); 9.2–9.8 fps with two viewers |
+| Frame size (same scene) | 18.5 / 18.8 KB | 14.9 / 17.4 KB (quality 50; ~22 KB in a brighter scene) |
+| One viewer receives | **9.9 / 10.0 fps**, ~185 KB/s | **7.3 / 8.6 fps**, ~127 KB/s (7.8 fps earlier with no other viewer) |
+| Frame interval spread (std dev) | 37 / 38 ms | 134 / 50 ms |
+| Longest gap between frames | 651 / 363 ms | 2165 / 330 ms (the 2.2 s stall didn't recur) |
 | Two viewers, each | not measured | 6.9 fps, ~150 KB/s |
-| Snapshot request (median) | not measured | ~200 ms |
+| Snapshot request (median) | ~100 ms | 127–207 ms |
 | Stream available after power-on | **~3 min** | **~4–5 s** (WiFi joins in ~4 s) |
 | Free memory | 281 MB | 202 KB internal RAM, 6.6 MB PSRAM |
 | WiFi | USB adapter (rt2800usb) | Built in, 2.4 GHz, ~−40 dBm here |
 
-**Still to do:** a side-by-side `measure-stream.py` run once the Pi is back online; image quality
-with both cameras pointed at the same scene (the ESP32 board currently lies on its side, so its
-picture is rotated 90°); latency; and power draw (needs a USB power meter).
+Picture, same scene:
+
+| | Raspberry Pi | ESP32 |
+|---|---|---|
+| Field of view | ~54°×41° (Camera v1.3 lens) | About the same angle per pixel: matching objects are about the same size. Portrait while the board lies on its side (the picture is rotated 90°) |
+| Colour | Cool: black objects look blue, the lamp-lit wall green-yellow | Warm: a strong orange cast from the lamp; black objects stay neutral |
+| Detail | Clean, little noise, smooth gradients; close objects are out of focus (fixed-focus lens) | Sharper on close objects (small print readable where the Pi's is blurred); more noise and visible JPEG blocks at quality 50 |
+
+**Still to do:** latency (needs both cameras pointed at a screen showing a clock), power draw
+(needs a USB power meter), and colour against a known reference such as a white card. For the
+LED reader, the ESP32's white balance would be locked as well as its exposure (0x22 bit 1).
