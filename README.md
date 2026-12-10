@@ -26,6 +26,8 @@ frame rate, so the two can be compared. See [ESP32-S3 camera](#esp32-s3-camera-c
 | `esp32-camera-stream/` | (flashed to the ESP32-S3, not the Pi) | Arduino firmware for the ESP32-S3 camera: the same web page, stream and snapshot as the Pi |
 | `compare.html` | (open on the PC) | Both live streams side by side |
 | `tools/measure-stream.py` | (run on the PC) | Reads both streams at once and reports frame rate, frame timing, frame size and bandwidth |
+| `tools/latency-clock.py` | (run on the Pi when needed, from `/tmp`) | Serves a millisecond clock page for latency tests; the page keeps in step with the server's clock |
+| `tools/record-latency.py` | (run on the PC) | Saves every frame from both streams, named by its arrival time on the latency clock |
 
 ## Hardware
 
@@ -404,6 +406,26 @@ closer access point, or building with ESP-IDF directly, where the TCP buffers ca
 python tools/measure-stream.py -t 60 --save shots
 ```
 
+### How latency is measured
+
+Latency here is the time from the scene changing to the whole frame having arrived on the PC.
+A browser then adds its own decode and display time.
+
+1. Run `tools/latency-clock.py` on the Pi (see its header) and open `http://ctek-pi:8080/` on a
+   phone held in front of both cameras. The page shows the time six times, and keeps in step with
+   the Pi's clock rather than the phone's.
+2. `python tools/record-latency.py shots/latency` reads both streams for 10 s and saves every
+   frame. Its file name is the clock time it finished arriving, using the same clock: the script
+   measures this PC's offset from it first. This PC's own clock was ~0.5 s off internet time,
+   so the shared clock matters.
+3. Read the clock in a sample of frames by eye; latency is the file name minus the time in the
+   picture. The last digit or two blur because the page redraws faster than the camera's
+   exposure, so a reading is good to ~20 ms.
+
+The absolute figures carry up to ~±30 ms from the two clock syncs, plus the phone screen's own
+display delay (~10–30 ms, which makes both cameras look slower). The difference between the two
+cameras doesn't depend on either.
+
 ### Results
 
 Measured on 2026-12-10 with the two cameras side by side, pointed at the same corner of a room
@@ -424,6 +446,7 @@ viewers while the Pi served one.
 | Longest gap between frames | 651 / 363 ms | 2165 / 330 ms (the 2.2 s stall didn't recur) |
 | Two viewers, each | not measured | 6.9 fps, ~150 KB/s |
 | Snapshot request (median) | ~100 ms | 127–207 ms |
+| **Latency** (scene → frame received on the PC; 10 s run, ~20 frames read) | **~190 ms** (177–200 ms); ~570 ms at worst during a 1 s delivery stall, back to normal within a second | **~365 ms** (275–440 ms, varies frame to frame) |
 | Stream available after power-on | **~3 min** | **~4–5 s** (WiFi joins in ~4 s) |
 | Free memory | 281 MB | 202 KB internal RAM, 6.6 MB PSRAM |
 | WiFi | USB adapter (rt2800usb) | Built in, 2.4 GHz, ~−40 dBm here |
@@ -436,6 +459,14 @@ Picture, same scene:
 | Colour | Cool: black objects look blue, the lamp-lit wall green-yellow | Warm: a strong orange cast from the lamp; black objects stay neutral |
 | Detail | Clean, little noise, smooth gradients; close objects are out of focus (fixed-focus lens) | Sharper on close objects (small print readable where the Pi's is blurred); more noise and visible JPEG blocks at quality 50 |
 
-**Still to do:** latency (needs both cameras pointed at a screen showing a clock), power draw
-(needs a USB power meter), and colour against a known reference such as a white card. For the
-LED reader, the ESP32's white balance would be locked as well as its exposure (0x22 bit 1).
+**Why the ESP32 is ~175 ms slower:** each frame is encoded in software (~90 ms). Sending it then
+takes ~120 ms, since ~15 KB goes out at ~130 KB/s (see
+[Why a viewer gets ~8 fps](#why-a-viewer-gets-8-fps-not-10)). On top of that, a frame can wait
+up to one more frame time for the previous send to finish, which is why its latency varies by
+~170 ms. The Pi encodes in hardware and sends faster. In the latency run, the ESP32's left and
+right copies of the clock read one screen refresh (~17 ms) apart: with the board on its side, its
+sensor reads the picture out from one side to the other.
+
+**Still to do:** power draw (needs a USB power meter) and colour against a known reference such
+as a white card. For the LED reader, the ESP32's white balance would be locked as well as its
+exposure (0x22 bit 1).
