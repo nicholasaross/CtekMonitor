@@ -12,6 +12,10 @@ Raspberry Pi camera, viewable in any browser on the local network.
 Stream: 640×480 at ~9–10 fps, ~200 KB/s per viewer. `ctek-pi-snapshot.jpg` in this
 folder is a sample frame.
 
+An ESP32-S3 camera board (`ctek-esp32`) serves the same stream on the same URLs, port, size and
+frame rate, so the two can be compared. See [ESP32-S3 camera](#esp32-s3-camera-ctek-esp32) and
+[Comparing the two cameras](#comparing-the-two-cameras).
+
 ## Files in this folder
 
 | File | Installed on the Pi as | Purpose |
@@ -19,6 +23,9 @@ folder is a sample frame.
 | `pi-camera-stream.py` | `/usr/local/bin/pi-camera-stream.py` | Picamera2 capture + hardware MJPEG encoder + small HTTP server |
 | `pi-camera-stream.service` | `/etc/systemd/system/pi-camera-stream.service` | systemd unit: starts the stream on boot, restarts it if it crashes |
 | `tools/nm-netplan-to-keyfile.sh` | `/root/nm-netplan-to-keyfile.sh` (one-off, already run) | Moves the WiFi connection from netplan to a native NetworkManager keyfile, rolling back automatically if WiFi doesn't reconnect (see [Tuning](#tuning)) |
+| `esp32-camera-stream/` | (flashed to the ESP32-S3, not the Pi) | Arduino firmware for the ESP32-S3 camera: the same web page, stream and snapshot as the Pi |
+| `compare.html` | (open on the PC) | Both live streams side by side |
+| `tools/measure-stream.py` | (run on the PC) | Reads both streams at once and reports frame rate, frame timing, frame size and bandwidth |
 
 ## Hardware
 
@@ -234,3 +241,159 @@ or camera updates. The first two attempts were cut short by watchdog resets (see
 - **CPU-bound.** The stream process uses ~40–50% of the single core with no viewers. A Pi Zero 2 W
   or any Pi 4/5 would manage 1080p30 from this camera. A Pi 5 needs a 15-pin to 22-pin
   "standard to mini" camera cable.
+
+## ESP32-S3 camera (`ctek-esp32`)
+
+A second camera for comparison: a Freenove ESP32-S3-WROOM board running
+`esp32-camera-stream/`, which serves the same three URLs as the Pi, at the same size and frame
+rate.
+
+| URL | What it gives you |
+|---|---|
+| http://ctek-esp32:8000/ | Web page with the live stream |
+| http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
+| http://ctek-esp32:8000/snapshot.jpg | The latest single frame as a JPEG |
+
+`ctek-esp32.lan` (the router's DNS, from the DHCP hostname) and `ctek-esp32.local` (mDNS) also work.
+
+### Hardware
+
+- **Board:** Freenove ESP32-S3-WROOM (kit FNK0085, [docs](https://docs.freenove.com/projects/fnk0085/en/latest/)).
+  ESP32-S3 (revision v0.2): dual-core Xtensa LX7 at 240 MHz, 512 KB internal RAM, 8 MB octal
+  PSRAM, 2.4 GHz WiFi built in. `esptool` detects **16 MB of flash**, so the module is an
+  **N16R8**, not an N8R8. The build uses 8 MB, which is plenty (the firmware is 1.1 MB).
+- **Camera:** a **GalaxyCore GC0308**, a 0.3-megapixel sensor whose full resolution is 640×480.
+  **It has no JPEG encoder**, so the ESP32 compresses every frame itself (see below). It sits in
+  the board's camera connector, wired to the ESP32-S3-EYE pin map: XCLK 15, SDA 4, SCL 5,
+  D0–D7 = 11, 9, 8, 10, 12, 18, 17, 16, VSYNC 6, HREF 7, PCLK 13 (no power-down or reset pin).
+- **USB:** use the port wired to the CH343 USB-serial chip. Windows shows it as
+  "USB-Enhanced-SERIAL CH343 (COM3)". Flashing and the serial log both go through it.
+- **Network:** MAC `28:84:85:25:42:98`. It gets its address by DHCP (first seen at
+  `192.168.1.229`) and joined a mesh access point (channel 1) at about
+  −40 dBm.
+
+### How the firmware works
+
+- **JPEG encoding:** sensors with their own JPEG encoder (OV2640, OV3660, OV5640) are used as they
+  are. The GC0308 has none, so the firmware switches it to raw YUV422 and encodes each frame with
+  Espressif's SIMD-optimised `esp_new_jpeg`. That takes **~83 ms per 640×480 frame**, so it keeps
+  one of the two cores ~85% busy at 10 fps and tops out at **11.4 fps**. Swapping in an OV2640
+  module would remove that work; the firmware picks it up automatically (untested here).
+- **One capture task, one task per viewer:** the capture task takes a frame every 1/`FPS` s,
+  encodes it into PSRAM, and wakes every viewer. Each connection has its own task, so a slow viewer
+  doesn't hold up the others. This is the same design as the Pi script.
+- **It recovers by restarting:** if WiFi stays down for 2 minutes, or 20 captures in a row fail.
+  If the camera doesn't start, it restarts after 10 s (like the Pi service's `RestartSec=10`).
+- **Serial log** (115200 baud): the camera sensor, the WiFi connection (address, access point,
+  signal strength), each request, and every 10 s the frame rate, frame size, encode time,
+  viewers, signal and free memory, e.g.
+  `10.0 fps, 21.6 KB/frame, encode 80.0 ms, 0 viewers, RSSI -41 dBm, free RAM 202 KB, free PSRAM 6642 KB`.
+- **Snapshot over USB:** sending `s` over the serial port prints the latest frame as base64
+  between `-----BEGIN JPEG` and `-----END JPEG-----` lines. It's a way to check the picture without
+  WiFi.
+
+Settings are constants at the top of `esp32-camera-stream.ino`:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `HOSTNAME` | `ctek-esp32` | DHCP and mDNS name |
+| `PORT` | 8000 | Same as the Pi |
+| `FPS` | 10 | Same as the Pi |
+| `FRAME_SIZE` | `FRAMESIZE_VGA` (640×480) | Same as the Pi |
+| `ENCODER_QUALITY` | 50 | ESP32 encoder, 1–100, higher is better. 50 gives ~22 KB frames, close to the Pi's ~20 KB; 70 gives ~28 KB |
+| `SENSOR_JPEG_QUALITY` | 10 | Only for sensors with their own encoder: 0–63, lower is better |
+| `MAX_CONNECTIONS` | 6 | Open HTTP connections, streams included |
+
+### WiFi details
+
+The WiFi name and password go in `esp32-camera-stream/secrets.h`, which git ignores. Copy
+`secrets.h.example` to `secrets.h` and fill it in. The ESP32 only joins 2.4 GHz networks. On a
+mesh network it joins the strongest access point with that name.
+
+The current `secrets.h` was written from the home network's profile saved in Windows on this PC,
+by a script that never displayed the password.
+
+### Building and flashing
+
+The firmware is built with [`arduino-cli`](https://arduino.github.io/arduino-cli/) 1.6.0 and
+Espressif's ESP32 Arduino core **4.0.0** (Freenove's guide uses the much older 2.0.5).
+`arduino-cli` is the portable zip from its GitHub release, in `C:\Users\nicho\arduino-cli\` (not
+on `PATH`). The winget package is an MSI that needs administrator rights. Run these from this
+folder.
+
+Install the ESP32 core (once; it's ~1–2 GB and took ~40 minutes, most of it unpacking):
+
+```powershell
+& 'C:\Users\nicho\arduino-cli\arduino-cli.exe' core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+```
+
+Build and flash:
+
+```powershell
+& 'C:\Users\nicho\arduino-cli\arduino-cli.exe' compile --fqbn esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB esp32-camera-stream
+```
+
+```powershell
+& 'C:\Users\nicho\arduino-cli\arduino-cli.exe' upload -p COM3 --fqbn esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB esp32-camera-stream
+```
+
+Watch the log:
+
+```powershell
+& 'C:\Users\nicho\arduino-cli\arduino-cli.exe' monitor -p COM3 -c baudrate=115200
+```
+
+`PSRAM=opi` is required: the module's PSRAM is octal, and without it there's nowhere to put
+640×480 frames.
+
+### Why a viewer gets ~8 fps, not 10
+
+The camera side makes a steady 10 fps, but each viewer receives fewer. **The limit is how fast
+the ESP32 can send to one connection,** about 150–190 KB/s:
+
+- The ESP32 Arduino core's network stack (lwIP) is built with a **5.7 KB TCP send buffer**
+  (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5744`), so only ~4 packets can be unacknowledged at once. A
+  sketch can't change it: `SO_SNDBUF` is unimplemented and the setting is compiled into the core.
+- The round trip to the ESP32 over the mesh WiFi averages 15 ms idle and 24 ms for full-size
+  packets, with peaks of 40–53 ms (5 ms to the router). 5.7 KB per ~30 ms is ~190 KB/s.
+- Each extra viewer gets its own connection at about the same rate, but encoding slows a little
+  (83 → ~100 ms) as the network work competes for memory bandwidth.
+
+Ways round it: smaller frames (a lower `ENCODER_QUALITY`; ~16 KB frames would give 10 fps), a
+closer access point, or building with ESP-IDF directly, where the TCP buffers can be enlarged.
+
+## Comparing the two cameras
+
+- **`compare.html`:** open it in a browser on the local network to see both live streams side by
+  side. If a name doesn't resolve, pass addresses: `compare.html?pi=192.168.1.116&esp=192.168.1.229`.
+- **`tools/measure-stream.py`:** reads both streams at the same time (default 30 s), so they get
+  the same network conditions. It reports connect time, time to first frame, snapshot time,
+  resolution, frame rate, frame interval and its variation, longest gap, frame sizes and
+  bandwidth. `--save DIR` keeps one frame from each camera.
+
+```powershell
+python tools/measure-stream.py -t 60 --save shots
+```
+
+### Results so far
+
+ESP32 figures were measured on 2026-12-10. The Pi was off the network that day, so its figures
+come from the measurements earlier in this README, not from a side-by-side run.
+
+| | Raspberry Pi 1 B+ (`ctek-pi`) | ESP32-S3 (`ctek-esp32`) |
+|---|---|---|
+| Camera sensor | OV5647, 5 MP, read out at 1296×972 and scaled down | GC0308, 0.3 MP, 640×480 is its full resolution |
+| JPEG encoding | Pi's hardware encoder | Software on the ESP32: ~83 ms per frame, ~85% of one core |
+| Stream | 640×480 | 640×480 |
+| Frames made | ~9–10 fps | 10 fps (11.4 fps maximum) |
+| Frame size | ~20 KB | ~22 KB (quality 50) |
+| One viewer receives | ~9–10 fps, ~200 KB/s | **7.8 fps**, ~170 KB/s |
+| Two viewers, each | not measured | 6.9 fps, ~150 KB/s |
+| Snapshot request (median) | not measured | ~200 ms |
+| Stream available after power-on | **~3 min** | **~4–5 s** (WiFi joins in ~4 s) |
+| Free memory | 281 MB | 202 KB internal RAM, 6.6 MB PSRAM |
+| WiFi | USB adapter (rt2800usb) | Built in, 2.4 GHz, ~−40 dBm here |
+
+**Still to do:** a side-by-side `measure-stream.py` run once the Pi is back online; image quality
+with both cameras pointed at the same scene (the ESP32 board currently lies on its side, so its
+picture is rotated 90°); latency; and power draw (needs a USB power meter).

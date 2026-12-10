@@ -1,0 +1,8 @@
+# WiFi credentials for the ESP32 firmware
+esp32-camera-stream/secrets.h
+# Build output
+esp32-camera-stream/build/
+# Frames saved by tools/measure-stream.py --save shots
+shots/
+# Python bytecode
+__pycache__/

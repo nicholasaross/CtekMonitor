@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ctek-pi vs ctek-esp32</title>
+<!--
+  Both live camera streams side by side. Open this file in a browser on the local network.
+  Different hosts: compare.html?pi=192.168.1.116&esp=192.168.1.50
+-->
+<style>
+  body { margin: 0; background: #111; color: #ddd; font-family: system-ui, sans-serif; text-align: center; }
+  h1 { font-size: 1.1rem; font-weight: 500; margin: 0.8em 0; }
+  main { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; padding: 0 12px 12px; }
+  figure { margin: 0; flex: 1 1 480px; max-width: 640px; }
+  figcaption { margin: 0.4em 0; }
+  img { width: 100%; height: auto; aspect-ratio: 4 / 3; background: #000; display: block; }
+  a { color: #8ab4f8; }
+</style>
+</head>
+<body>
+<h1>Camera comparison</h1>
+<main id="cams"></main>
+<script>
+  const q = new URLSearchParams(location.search);
+  const cams = [
+    ["Raspberry Pi 1 B+ · OV5647", q.get("pi") || "ctek-pi"],
+    ["ESP32-S3 · GC0308", q.get("esp") || "ctek-esp32"],
+  ];
+  for (const [label, host] of cams) {
+    const base = `http://${host}:8000`;
+    const fig = document.createElement("figure");
+    fig.innerHTML = `<img alt="${label} live stream"><figcaption>${label} · ` +
+      `<a href="${base}/">${host}</a> · <a href="${base}/snapshot.jpg">snapshot</a></figcaption>`;
+    fig.querySelector("img").src = `${base}/stream.mjpg`;
+    document.getElementById("cams").append(fig);
+  }
+</script>
+</body>
+</html>
