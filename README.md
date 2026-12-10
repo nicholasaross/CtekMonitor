@@ -288,9 +288,16 @@ rate.
   signal strength), each request, and every 10 s the frame rate, frame size, encode time,
   viewers, signal and free memory, e.g.
   `10.0 fps, 21.6 KB/frame, encode 80.0 ms, 0 viewers, RSSI -41 dBm, free RAM 202 KB, free PSRAM 6642 KB`.
-- **Snapshot over USB:** sending `s` over the serial port prints the latest frame as base64
-  between `-----BEGIN JPEG` and `-----END JPEG-----` lines. It's a way to check the picture without
-  WiFi.
+- **USB serial commands** (one per line; not reachable over the network):
+
+  | Command | Does |
+  |---|---|
+  | `s` | Prints the latest frame as base64 between `-----BEGIN JPEG` and `-----END JPEG-----` lines |
+  | `y [X Y W H]` | Brightness of the next raw frame (mean, median, 99th percentile, max, % saturated); with a box, also its mean and max brightness and colour (Cb, Cr) |
+  | `state` | Exposure-related sensor registers |
+  | `r REG` / `w REG VAL` | Read / write a sensor register on page 0 (hex as `0x..`) |
+  | `exp N` / `gain N` | Manual exposure (lines) / global gain; needs auto exposure off, see below |
+  | `aec 0\|1` / `agc 0\|1` | The camera driver's auto exposure / gain switches (`aec` has no effect on the GC0308) |
 
 Settings are constants at the top of `esp32-camera-stream.ino`:
 
@@ -303,6 +310,28 @@ Settings are constants at the top of `esp32-camera-stream.ino`:
 | `ENCODER_QUALITY` | 50 | ESP32 encoder, 1–100, higher is better. 50 gives ~22 KB frames, close to the Pi's ~20 KB; 70 gives ~28 KB |
 | `SENSOR_JPEG_QUALITY` | 10 | Only for sensors with their own encoder: 0–63, lower is better |
 | `MAX_CONNECTIONS` | 6 | Open HTTP connections, streams included |
+
+### Manual exposure (for the LED reader)
+
+Reading the CTEK charger's LEDs in the dark needs a fixed, short exposure, or auto exposure
+brightens the scene and the lit LEDs blur together. Tested on 2026-12-10:
+
+- **Auto exposure is switched by bit 7 of register 0xD2** (`w 0xd2 0x10` off, `w 0xd2 0x90` on,
+  the power-on default). The camera driver's `set_exposure_ctrl()` changes bit 0 of 0x22 instead,
+  which doesn't stop auto exposure: the exposure registers kept changing by themselves.
+- **Exposure** is in lines, in registers 0x03 (bits 11–8) and 0x04 (bits 7–0), as the Linux
+  driver has it (`exp N`). The esp32-camera driver's `set_aec_value()` splits the value differently.
+  A new value applies from the next frame.
+- **Gain** is register 0x50 (`gain N`; default 0x14).
+- **Range:** in a daylit room, 1 line at gain 0x01 gives a black frame (everything at the black
+  level, ~12), and 600 lines at gain 0x30 is 43% saturated, so there's plenty either side.
+- **It stays put:** at 20 lines, gain 0x14, the registers held for 60 s and frame brightness
+  only followed the daylight (39.3 → 37.9).
+- **Small LEDs show up:** two indicator LEDs a metre or so away, a few pixels across, stayed
+  visible at 20 lines with the room mostly dark. A green one peaked at 142–163 against a black
+  level of ~13–15. A red one showed clear red colour (Cr +21.6) at 120 lines but was too dim at 20.
+
+The settings are lost at reset. An LED reader would set them at start-up.
 
 ### WiFi details
 

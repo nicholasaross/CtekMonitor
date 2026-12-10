@@ -196,11 +196,76 @@ static bool startCamera() {
   return true;
 }
 
+// Brightness statistics of one raw frame, measured when the serial "y" command asks.
+struct LumaStats {
+  float mean = 0, saturatedPct = 0;
+  int p50 = 0, p99 = 0, max = 0;
+  // Optional region: mean and max luma, mean chroma (Cb, Cr; 0 = grey).
+  int roiX = 0, roiY = 0, roiW = 0, roiH = 0;
+  float roiMean = 0, roiCb = 0, roiCr = 0;
+  int roiMax = 0;
+};
+static int lumaRoi[4];  // x, y, w, h of the region to measure; w = 0 for none
+static std::atomic<bool> lumaRequested{false};
+static std::atomic<uint32_t> lumaCount{0};
+static std::mutex lumaMutex;
+static LumaStats lumaStats;
+
+// Luma (Y) histogram of a YUV422 (Y Cb Y Cr) frame, sampling every 4th pixel.
+static void measureLuma(const camera_fb_t *fb) {
+  static uint32_t hist[256];
+  memset(hist, 0, sizeof hist);
+  uint32_t n = 0;
+  for (size_t i = 0; i + 8 <= fb->len; i += 8, n++) hist[fb->buf[i]]++;
+  LumaStats st;
+  uint64_t sum = 0;
+  uint32_t seen = 0, saturated = 0;
+  st.p50 = st.p99 = -1;
+  for (int v = 0; v < 256; v++) {
+    sum += (uint64_t)v * hist[v];
+    seen += hist[v];
+    if (v >= 240) saturated += hist[v];
+    if (hist[v]) st.max = v;
+    if (st.p50 < 0 && seen * 2 >= n) st.p50 = v;
+    if (st.p99 < 0 && seen * 100 >= n * 99) st.p99 = v;
+  }
+  st.mean = n ? (float)sum / n : 0;
+  st.saturatedPct = n ? 100.0f * saturated / n : 0;
+
+  const int w = fb->width, h = fb->height;
+  st.roiX = constrain(lumaRoi[0], 0, w - 1);
+  st.roiY = constrain(lumaRoi[1], 0, h - 1);
+  st.roiW = constrain(lumaRoi[2], 0, w - st.roiX);
+  st.roiH = constrain(lumaRoi[3], 0, h - st.roiY);
+  if (st.roiW > 0 && st.roiH > 0) {
+    uint32_t ySum = 0, cnt = 0;
+    int32_t cbSum = 0, crSum = 0;
+    for (int row = st.roiY; row < st.roiY + st.roiH; row++) {
+      for (int x = st.roiX; x < st.roiX + st.roiW; x++) {
+        const uint8_t *px = fb->buf + ((size_t)row * w + x) * 2;
+        const uint8_t *pair = fb->buf + ((size_t)row * w + (x & ~1)) * 2;  // Y0 Cb Y1 Cr
+        ySum += px[0];
+        st.roiMax = max(st.roiMax, (int)px[0]);
+        cbSum += pair[1] - 128;
+        crSum += pair[3] - 128;
+        cnt++;
+      }
+    }
+    st.roiMean = (float)ySum / cnt;
+    st.roiCb = (float)cbSum / cnt;
+    st.roiCr = (float)crSum / cnt;
+  }
+  std::lock_guard<std::mutex> lock(lumaMutex);
+  lumaStats = st;
+  lumaCount++;
+}
+
 // Turns a camera frame into a heap-allocated JPEG frame (nullptr on failure).
 static std::shared_ptr<Frame> toJpegFrame(const camera_fb_t *fb) {
   const uint8_t *jpeg = fb->buf;
   size_t len = fb->len;
   if (encodeOnEsp32) {
+    if (lumaRequested.exchange(false)) measureLuma(fb);
     const int64_t t0 = esp_timer_get_time();
     const uint8_t *in = fb->buf;
     if (reinterpret_cast<uintptr_t>(in) % 16 != 0) {  // the encoder needs 16-byte aligned input
@@ -471,12 +536,8 @@ static void checkWiFi() {
   }
 }
 
-// Sending "s" over the USB serial port prints the latest frame as base64 between
-// BEGIN/END lines: a way to check the picture without WiFi.
-static void serialCommands() {
-  if (Serial.available() <= 0) return;
-  int cmd = Serial.read();
-  if (cmd != 's') return;
+// Prints the latest frame as base64 between BEGIN/END lines.
+static void printSnapshot() {
   FramePtr f = currentFrame();
   if (!f) {
     LOG("No frame yet");
@@ -497,6 +558,116 @@ static void serialCommands() {
   }
   Serial.println("-----END JPEG-----");
   heap_caps_free(b64);
+}
+
+// GC0308 registers used for exposure tests (page 0). Raw register access doesn't
+// select the page, so select page 0 first.
+static int readReg(sensor_t *s, int reg) {
+  s->set_reg(s, 0xfe, 0xff, 0x00);
+  return s->get_reg(s, reg, 0xff);
+}
+
+static void writeReg(sensor_t *s, int reg, int value) {
+  s->set_reg(s, 0xfe, 0xff, 0x00);
+  s->set_reg(s, reg, 0xff, value);
+}
+
+static void printSensorState(sensor_t *s) {
+  int en = readReg(s, 0x22), e3 = readReg(s, 0x03), e4 = readReg(s, 0x04), gain = readReg(s, 0x50);
+  LOG("sensor: 0x22=0x%02x (AEC %s, AGC %s), exp regs 0x03=0x%02x 0x04=0x%02x, gain 0x50=0x%02x", en,
+      en & 0x01 ? "on" : "off", en & 0x04 ? "on" : "off", e3, e4, gain);
+}
+
+static void printLuma(int x, int y, int w, int h) {
+  if (!encodeOnEsp32) {
+    LOG("y: needs raw frames (this sensor makes JPEGs itself)");
+    return;
+  }
+  uint32_t before = lumaCount.load();
+  lumaRoi[0] = x;
+  lumaRoi[1] = y;
+  lumaRoi[2] = w;
+  lumaRoi[3] = h;
+  lumaRequested = true;
+  const uint32_t start = millis();
+  while (lumaCount.load() == before && millis() - start < 2000) delay(5);
+  if (lumaCount.load() == before) {
+    LOG("y: no frame within 2 s");
+    return;
+  }
+  LumaStats st;
+  {
+    std::lock_guard<std::mutex> lock(lumaMutex);
+    st = lumaStats;
+  }
+  char roi[96] = "";
+  if (st.roiW > 0)
+    snprintf(roi, sizeof roi, "; region %d,%d %dx%d: mean %.1f, max %d, Cb %+.1f, Cr %+.1f", st.roiX, st.roiY,
+             st.roiW, st.roiH, st.roiMean, st.roiMax, st.roiCb, st.roiCr);
+  LOG("luma mean %.1f, median %d, p99 %d, max %d, saturated %.2f%%%s", st.mean, st.p50, st.p99, st.max,
+      st.saturatedPct, roi);
+}
+
+// Line commands on the USB serial port (not reachable over the network):
+//   s                 latest frame as base64 JPEG
+//   y [X Y W H]       brightness statistics of the next raw frame, optionally of a region too
+//   r REG / w REG VAL read / write a sensor register (page 0; hex as 0x..)
+//   aec 0|1, agc 0|1  auto exposure / auto gain, through the camera driver
+//   exp N             manual exposure: registers 0x03 (bits 11-8) and 0x04 (bits 7-0)
+//   gain N            global gain register 0x50
+//   state             exposure-related register values
+static void handleCommand(String line) {
+  line.trim();
+  char word[8] = "";
+  char a[16] = "", b[16] = "";
+  int roi[4] = {0, 0, 0, 0};
+  sscanf(line.c_str(), "%7s %15s %15s", word, a, b);
+  const String cmd(word);
+  const long x = strtol(a, nullptr, 0), y = strtol(b, nullptr, 0);
+  sensor_t *s = esp_camera_sensor_get();
+  if (cmd == "s") {
+    printSnapshot();
+  } else if (cmd == "y") {
+    sscanf(line.c_str(), "%*s %d %d %d %d", &roi[0], &roi[1], &roi[2], &roi[3]);
+    printLuma(roi[0], roi[1], roi[2], roi[3]);
+  } else if (cmd == "state") {
+    printSensorState(s);
+  } else if (cmd == "r" && a[0]) {
+    LOG("reg 0x%02lx = 0x%02x", x, readReg(s, x));
+  } else if (cmd == "w" && b[0]) {
+    writeReg(s, x, y);
+    LOG("reg 0x%02lx <- 0x%02lx, reads 0x%02x", x, y, readReg(s, x));
+  } else if (cmd == "aec" && a[0]) {
+    int r = s->set_exposure_ctrl(s, x);
+    LOG("set_exposure_ctrl(%ld) returned %d", x, r);
+    printSensorState(s);
+  } else if (cmd == "agc" && a[0]) {
+    int r = s->set_gain_ctrl(s, x);
+    LOG("set_gain_ctrl(%ld) returned %d", x, r);
+    printSensorState(s);
+  } else if (cmd == "exp" && a[0]) {
+    writeReg(s, 0x03, (x >> 8) & 0x0f);
+    writeReg(s, 0x04, x & 0xff);
+    printSensorState(s);
+  } else if (cmd == "gain" && a[0]) {
+    writeReg(s, 0x50, x & 0xff);
+    printSensorState(s);
+  } else {
+    LOG("commands: s | y [X Y W H] | state | r REG | w REG VAL | aec 0|1 | agc 0|1 | exp N | gain N");
+  }
+}
+
+static void serialCommands() {
+  static String line;
+  while (Serial.available() > 0) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (line.length()) handleCommand(line);
+      line = "";
+    } else if (line.length() < 40) {
+      line += c;
+    }
+  }
 }
 
 // --------------------------------------------------------------- main -----
