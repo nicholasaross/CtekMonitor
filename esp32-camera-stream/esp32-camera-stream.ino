@@ -48,6 +48,10 @@ static const framesize_t FRAME_SIZE = FRAMESIZE_VGA;  // 640x480, as on the Pi
 // ~16 KB would reach 10 fps.
 static const int ENCODER_QUALITY = 50;
 static const int SENSOR_JPEG_QUALITY = 10;             // sensors with their own encoder, 0-63: lower is better
+// GC0308 green pre-gain (registers 0x53 and 0x56; 0x80 = x1). At x1 this module renders white
+// paper magenta, its green ~13% short, and auto white balance doesn't correct it; 0x90 (x1.125)
+// makes it neutral. See the README's white card results.
+static const int GC0308_GREEN_GAIN = 0x90;
 static const int MAX_CONNECTIONS = 6;                  // open HTTP connections, streams included
 static const uint32_t FRAME_WAIT_MS = 5000;            // give up on a client if no frame arrives for this long
 static const uint32_t WIFI_RESTART_MS = 120000;        // restart if WiFi stays down this long
@@ -182,13 +186,18 @@ static bool startCamera() {
   camera_sensor_info_t *info = esp_camera_sensor_get_info(&s->id);
   if (info) sensorName = info->name;
   LOG("Camera sensor: %s (PID 0x%04x)", sensorName, s->id.PID);
-  // Orientation for this board's camera mounting.
+  // Per-sensor settings: orientation for this board's camera mounting, and the GC0308's
+  // green pre-gain.
   if (s->id.PID == OV2640_PID) {
     s->set_vflip(s, 1);
     s->set_hmirror(s, 1);
   } else if (s->id.PID == OV3660_PID) {
     s->set_vflip(s, 0);
     s->set_hmirror(s, 1);
+  } else if (s->id.PID == GC0308_PID) {
+    s->set_reg(s, 0xfe, 0xff, 0x00);  // register page 0
+    s->set_reg(s, 0x53, 0xff, GC0308_GREEN_GAIN);
+    s->set_reg(s, 0x56, 0xff, GC0308_GREEN_GAIN);
   }
   frameWidth = resolution[FRAME_SIZE].width;
   frameHeight = resolution[FRAME_SIZE].height;

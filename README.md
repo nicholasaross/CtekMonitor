@@ -311,6 +311,7 @@ Settings are constants at the top of `esp32-camera-stream.ino`:
 | `FRAME_SIZE` | `FRAMESIZE_VGA` (640×480) | Same as the Pi |
 | `ENCODER_QUALITY` | 50 | ESP32 encoder, 1–100, higher is better. 50 gives ~22 KB frames, close to the Pi's ~20 KB; 70 gives ~28 KB |
 | `SENSOR_JPEG_QUALITY` | 10 | Only for sensors with their own encoder: 0–63, lower is better |
+| `GC0308_GREEN_GAIN` | 0x90 | GC0308 green pre-gain (0x80 = ×1); 0x90 removes this module's magenta tint (see [Results](#results)) |
 | `MAX_CONNECTIONS` | 6 | Open HTTP connections, streams included |
 
 ### Manual exposure (for the LED reader)
@@ -456,7 +457,8 @@ Picture, same scene:
 | | Raspberry Pi | ESP32 |
 |---|---|---|
 | Field of view | ~54°×41° (Camera v1.3 lens) | About the same angle per pixel: matching objects are about the same size. Portrait while the board lies on its side (the picture is rotated 90°) |
-| Colour | Cool: black objects look blue, the lamp-lit wall green-yellow | Warm: a strong orange cast from the lamp; black objects stay neutral |
+| Colour, room scene | Cool: black objects look blue, the lamp-lit wall green-yellow | With the green fix: lamp light warm yellow, black objects neutral, the wall olive. Before it: a strong orange-pink cast |
+| Colour, white card (see below) | Blue tint: a* −0.2, b* −9.1 to −9.6 | **Neutral** with the green fix: a* −0.8, b* −1.4. Before it: magenta, a* +15.6, b* −10.3 |
 | Detail | Clean, little noise, smooth gradients; close objects are out of focus (fixed-focus lens) | Sharper on close objects (small print readable where the Pi's is blurred); more noise and visible JPEG blocks at quality 50 |
 
 **Why the ESP32 is ~175 ms slower:** each frame is encoded in software (~90 ms). Sending it then
@@ -467,6 +469,40 @@ up to one more frame time for the previous send to finish, which is why its late
 right copies of the clock read one screen refresh (~17 ms) apart: with the board on its side, its
 sensor reads the picture out from one side to the other.
 
-**Still to do:** power draw (needs a USB power meter) and colour against a known reference such
-as a white card. For the LED reader, the ESP32's white balance would be locked as well as its
-exposure (0x22 bit 1).
+**White card:** a sheet of white paper ~20 cm from both cameras, in the evening with the room
+lamp on. Part of the sheet was in shadow, so both cameras were measured on the same patch, just
+above a phone lying on it, in 5–7 snapshots each. Both white balances were automatic. Nothing
+was clipped, and readings varied by less than 1 between snapshots.
+
+| | Raspberry Pi | ESP32 before the fix | ESP32 with the green fix |
+|---|---|---|---|
+| Mean RGB | 179, 189, 204 | 230, 200, 228 | 227, 230, 232 |
+| CIELAB L*, a*, b* | 76.2, −0.2, −9.1 | 83.7, +15.6, −10.3 | 91.1, −0.8, −1.4 |
+| R/G, B/G | 0.95, 1.08 | 1.15, 1.14 | 0.99, 1.01 |
+| Colour error (√(a*² + b*²)) | 9.1 | 18.7 | **1.6** |
+
+A perfect render of white paper has a* and b* near 0. A difference of about 2 is just visible,
+and over 10 is obvious.
+
+- **The ESP32 was strongly magenta** (a* +15.6): its green came out ~13% below red and blue.
+  The tint was in the sensor's own output, not added by the ESP32's JPEG encoding: the raw
+  frame's colour for the same patch (`y 410 9 100 120` over USB) was Cb +5, Cr +15, matching
+  the JPEG. Auto white balance doesn't correct it, and it resets its own green gain (0x5B) to
+  0x40 if that's changed.
+- **The fix:** raise the sensor's green pre-gains, registers 0x53 and 0x56 (the two green pixels
+  of each 2×2 block; 0x80 = ×1). Auto white balance leaves them alone. Measured on the card with
+  auto white balance running:
+
+  | Green pre-gain | 0x80 (×1) | 0x88 | 0x8C | **0x90 (×1.125)** | 0x94 |
+  |---|---|---|---|---|---|
+  | a*, b* | +14.6, −5.9 | +7.2, −0.1 | +3.6, +1.0 | **+0.1, +3.1** | −3.9, +4.5 |
+
+  The firmware now sets 0x90 at start-up (`GC0308_GREEN_GAIN`). After a restart, auto white
+  balance settled near neutral (a* −0.8, b* −1.4). Checked under evening lamp light only.
+- **The Pi is too blue** (b* ≈ −9, a* ≈ 0). The ESP32 renders the same patch neutral, so this is
+  the Pi's own white balance, not the light. It matches the blue cast on black objects in the
+  room scene.
+
+**Still to do:** power draw (needs a USB power meter); the Pi's blue cast (Picamera2's
+`ColourGains` or `AwbMode` could be tried); and the ESP32's green fix in daylight. For the LED
+reader, the ESP32's white balance would be locked as well as its exposure (0x22 bit 1).
