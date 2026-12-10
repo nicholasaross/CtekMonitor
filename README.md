@@ -458,7 +458,7 @@ Picture, same scene:
 |---|---|---|
 | Field of view | ~54°×41° (Camera v1.3 lens) | About the same angle per pixel: matching objects are about the same size. Portrait while the board lies on its side (the picture is rotated 90°) |
 | Colour, room scene | Cool: black objects look blue, the lamp-lit wall green-yellow | With the green fix: lamp light warm yellow, black objects neutral, the wall olive. Before it: a strong orange-pink cast |
-| Colour, white card (see below) | Blue tint: a* −0.2, b* −9.1 to −9.6 | **Neutral** with the green fix: a* −0.8, b* −1.4. Before it: magenta, a* +15.6, b* −10.3 |
+| Colour, white card (see below) | Shadowed patch blue (b* −7 to −10); lamp-lit band **green** (a* −5 to −8) | **Near neutral under both lights** with the green fix (a* −0.8 to −0.2); before the fix, magenta (a* +15.6) |
 | Detail | Clean, little noise, smooth gradients; close objects are out of focus (fixed-focus lens) | Sharper on close objects (small print readable where the Pi's is blurred); more noise and visible JPEG blocks at quality 50 |
 
 **Why the ESP32 is ~175 ms slower:** each frame is encoded in software (~90 ms). Sending it then
@@ -470,7 +470,8 @@ right copies of the clock read one screen refresh (~17 ms) apart: with the board
 sensor reads the picture out from one side to the other.
 
 **White card:** a sheet of white paper ~20 cm from both cameras, in the evening with the room
-lamp on. Part of the sheet was in shadow, so both cameras were measured on the same patch, just
+lamp on. Most of the sheet was in a sharp-edged shadow, lit by cooler light than the lamp, with
+a lamp-lit band along two edges. Both cameras were measured on the same shadowed patch, just
 above a phone lying on it, in 5–7 snapshots each. Both white balances were automatic. Nothing
 was clipped, and readings varied by less than 1 between snapshots.
 
@@ -499,10 +500,39 @@ and over 10 is obvious.
 
   The firmware now sets 0x90 at start-up (`GC0308_GREEN_GAIN`). After a restart, auto white
   balance settled near neutral (a* −0.8, b* −1.4). Checked under evening lamp light only.
-- **The Pi is too blue** (b* ≈ −9, a* ≈ 0). The ESP32 renders the same patch neutral, so this is
-  the Pi's own white balance, not the light. It matches the blue cast on black objects in the
-  room scene.
+- **The Pi's blue on that patch is mostly the light, not a fault.** The Pi balances for the
+  lamp, the main light in its view, and renders the lamp-lit band of the same sheet close to
+  neutral on the blue–yellow axis (b* +1 to +3). A patch lit by cooler light then comes out blue
+  under that same white balance. The ESP32 corrects the lamp less: it shows the shadowed patch
+  neutral and the lamp-lit band warm (raw Cb −12, Cr +5 with exposure halved to avoid clipping).
+  Under mixed light, both are defensible.
+- **The Pi is green under the lamp.** In a second run, the card was moved further into the
+  lamp's light. A soft shadow still covered most of it, with a directly lit band along the top
+  that both cameras could see. On that band both agree on warmth (b* +2.4 Pi, +2.6 ESP32), but
+  the Pi reads a* −8.2 against the ESP32's −0.5. On the rest of the card the Pi reads a* −2.4 to
+  +0.8, b* −6.5 to −7.6, and the ESP32 a* −0.5 to −0.2, b* −2.9 to +2.6. The ESP32 is near neutral
+  under both lights, though its green fix was set under only one, so it's a fair reference.
+  The Pi renders the lamp's light ~8% too green relative to the other light, which no single
+  white balance can correct. That points to the Pi's colour matrix not suiting this lamp's
+  (probably LED) spectrum.
+- **Tuning tried on the Pi**, each with auto white balance:
+  - **`sensitivity_r` / `sensitivity_b`** only relabel the colour temperature; the gains, and so
+    the picture, stay the same.
+  - **`bias_ct`** 4400 K at `bias_proportion` 0.1 / 0.3 / 1.0 moved the estimate only from
+    3,740 K to 3,860 K (shadowed patch b* −10.9 → −8.1).
+  - **Widening `transverse_pos` / `transverse_neg`** from 0.032 / 0.043 to 0.08 and 0.15, which
+    lets the search go further off the ideal-light curve, left the lamp band green (a* −9.5,
+    −10.4).
+  - **The Incandescent, Tungsten and Indoor modes** were bluer still, at colour errors of 20, 18
+    and 12.5.
+  - **Manual gains** can make one light neutral but not both: about red ×1.08 and blue ×0.88 for
+    the shadowed patch (turning lamp-lit white yellow), or about red ×1.14 and blue ×1.03 for the
+    lamp band (turning the rest magenta).
 
-**Still to do:** power draw (needs a USB power meter); the Pi's blue cast (Picamera2's
-`ColourGains` or `AwbMode` could be tried); and the ESP32's green fix in daylight. For the LED
-reader, the ESP32's white balance would be locked as well as its exposure (0x22 bit 1).
+  So the Pi stays on its standard tuning. A proper fix would recalibrate its colour matrix with
+  a colour chart (for example a ColorChecker) and Raspberry Pi's camera tuning tool. libcamera
+  reads a modified tuning only once per process, so test each setting in a fresh one.
+
+**Still to do:** power draw (needs a USB power meter), and the ESP32's green fix in daylight.
+For the LED reader, the ESP32's white balance would be locked as well as its exposure (0x22
+bit 1).
