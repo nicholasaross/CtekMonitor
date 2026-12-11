@@ -6,3 +6,5 @@ esp32-camera-stream/build/
 shots/
 # Python bytecode
 __pycache__/
+# Readings logged by tools/ctek-leds.ps1 -Log
+logs/
