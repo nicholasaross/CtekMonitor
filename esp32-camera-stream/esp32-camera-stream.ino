@@ -1,12 +1,21 @@
 /*
-  Live MJPEG stream from the ESP32-S3 camera, viewable in any browser.
+  ESP32-S3 camera watching a CTEK MXS 5.0 charger: reads its LEDs on the device and serves the
+  readings, pictures on demand, and an MJPEG stream.
 
-  The ESP32 counterpart of pi-camera-stream.py: the same URLs, port, picture size
-  and frame rate, so the two cameras can be compared side by side.
-
-    http://ctek-esp32:8000/              web page with the live stream
+    http://ctek-esp32:8000/              the charger: a picture with the LED readings drawn on it
+    http://ctek-esp32:8000/status        the current reading as JSON (step, program, power, error)
+    http://ctek-esp32:8000/events        live readings: Server-Sent Events, one per change
+    http://ctek-esp32:8000/history       the last 100 changes as JSON
+    http://ctek-esp32:8000/layout        where each LED is in the picture, as JSON
+    http://ctek-esp32:8000/calibrate     GET: find the LEDs and show the result; POST: and save it
+    http://ctek-esp32:8000/update?key=K  POST a firmware .bin to install it (key in secrets.h)
+    http://ctek-esp32:8000/live          web page with the live stream
     http://ctek-esp32:8000/stream.mjpg   raw MJPEG stream (VLC, Home Assistant, etc.)
-    http://ctek-esp32:8000/snapshot.jpg  latest single frame as a JPEG
+    http://ctek-esp32:8000/snapshot.jpg  a fresh single frame as a JPEG
+
+  JPEGs are only encoded while a picture or stream is wanted; the LEDs are read from every raw
+  frame (ctek_leds.cpp). Started as the counterpart of pi-camera-stream.py (same port, picture
+  size and frame rate) so the two cameras could be compared.
 
   If the camera sensor has its own JPEG encoder (OV2640, OV3660, OV5640) it is
   used. Otherwise (e.g. this board's GC0308) the sensor sends raw YUV422 frames and the ESP32
@@ -18,12 +27,16 @@
 */
 #include <Arduino.h>
 #include <ESPmDNS.h>
+#include <Preferences.h>
+#include <SD_MMC.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <esp_camera.h>
 #include <esp_heap_caps.h>
 #include <esp_jpeg_enc.h>
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
+#include <time.h>
 
 #include <atomic>
 #include <chrono>
@@ -31,8 +44,10 @@
 #include <memory>
 #include <mutex>
 
+#include "ctek_leds.h"
+
 #if __has_include("secrets.h")
-#include "secrets.h"  // WIFI_SSID and WIFI_PASSWORD; not in git
+#include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD and OTA_KEY; not in git
 #else
 #error "Copy secrets.h.example to secrets.h and fill in the WiFi name and password"
 #endif
@@ -52,7 +67,16 @@ static const int SENSOR_JPEG_QUALITY = 10;             // sensors with their own
 // paper magenta, its green ~13% short, and auto white balance doesn't correct it; 0x90 (x1.125)
 // makes it neutral. See the README's white card results.
 static const int GC0308_GREEN_GAIN = 0x90;
-static const int MAX_CONNECTIONS = 6;                  // open HTTP connections, streams included
+static const int MAX_CONNECTIONS = 8;                  // open HTTP connections, streams and event feeds included
+static const uint32_t JPEG_ON_DEMAND_MS = 3000;        // keep encoding this long after a picture is asked for
+static const int HISTORY_SIZE = 100;                   // LED changes kept for /history
+static const uint32_t EVENTS_PING_MS = 15000;          // keep-alive comment on /events when nothing changes
+static const char *TIME_ZONE = "GMT0BST,M3.5.0/1,M10.5.0";  // UK time, for timestamps
+static const uint32_t STATUS_LOG_EVERY_MS = 600000;    // a status line to the microSD card every 10 minutes
+// microSD card, 1-bit SD/MMC mode: the Freenove ESP32-S3-WROOM's slot.
+static const int SD_PIN_CLK = 39;
+static const int SD_PIN_CMD = 38;
+static const int SD_PIN_D0 = 40;
 static const uint32_t FRAME_WAIT_MS = 5000;            // give up on a client if no frame arrives for this long
 static const uint32_t WIFI_RESTART_MS = 120000;        // restart if WiFi stays down this long
 static const int CAMERA_FAILS_RESTART = 20;            // restart after this many failed captures in a row
@@ -88,9 +112,16 @@ struct Frame {
   uint8_t *data = nullptr;
   size_t len = 0;
   uint32_t seq = 0;
+  uint32_t capturedMs = 0;
   ~Frame() { heap_caps_free(data); }
 };
 using FramePtr = std::shared_ptr<const Frame>;
+
+// An HTTP request's first line and Content-Length; any body is left unread on the connection.
+struct Request {
+  String method, path, query;
+  size_t contentLength = 0;
+};
 
 // The most recent frame, and a condition that wakes waiting viewers when it
 // changes (the same design as StreamingOutput in pi-camera-stream.py).
@@ -104,8 +135,41 @@ static std::atomic<uint32_t> statFrames{0};
 static std::atomic<uint32_t> statBytes{0};
 static std::atomic<uint32_t> statEncodeUs{0};
 
+static std::atomic<uint32_t> statLedSamples{0};
+static std::atomic<int> eventClients{0};
+static std::atomic<uint32_t> jpegWantedUntil{0};       // millis() until which to encode JPEGs
+static std::atomic<bool> otaInProgress{false};         // the capture task idles during an update
+
+// LED reader state, shared by the capture task (which samples) and HTTP tasks (which report).
+static std::mutex ledMutex;
+static std::condition_variable ledCond;               // wakes /events feeds on a change
+static ctek::Reader ledReader;
+static uint32_t ledSeq = 0;                            // bumps on every change of reading or layout
+static time_t ledChangedAt = 0;                        // when the reading last changed (0: clock not set)
+struct LedEvent {
+  char json[320];
+};
+static LedEvent *history = nullptr;                    // ring buffer of changes, in PSRAM
+static int historyCount = 0, historyNext = 0;
+
+// LED discovery: the capture task copies one raw frame here when asked.
+static std::mutex calibrateMutex;
+static uint8_t *rawCopy = nullptr;
+static std::atomic<bool> rawRequested{false};
+static std::atomic<uint32_t> rawSeq{0};
+static std::atomic<bool> calibrating{false};           // LED sampling pauses while discovery runs
+static Preferences prefs;
+
+// microSD card: a log of changes (with a picture of each) and of status every 10 minutes.
+static bool sdOk = false;
+static std::mutex sdMutex;
+static std::atomic<uint32_t> sdUsedMb{0}, sdSizeMb{0};
+static const char *CHANGES_LOG = "/ctek/changes.jsonl";
+static const char *STATUS_LOG = "/ctek/status.jsonl";
+static const char *SNAPS_DIR = "/ctek/snaps";
+
 static WiFiServer server(PORT);
-static char page[1024];
+static char page[1024];                                // the /live page
 static int frameWidth = 0, frameHeight = 0;
 static const char *sensorName = "unknown";
 
@@ -205,6 +269,18 @@ static bool startCamera() {
   return true;
 }
 
+// GC0308 registers (page 0), for exposure control and the serial commands. Raw register access
+// doesn't select the page, so select page 0 first.
+static int readReg(sensor_t *s, int reg) {
+  s->set_reg(s, 0xfe, 0xff, 0x00);
+  return s->get_reg(s, reg, 0xff);
+}
+
+static void writeReg(sensor_t *s, int reg, int value) {
+  s->set_reg(s, 0xfe, 0xff, 0x00);
+  s->set_reg(s, reg, 0xff, value);
+}
+
 // Brightness statistics of one raw frame, measured when the serial "y" command asks.
 struct LumaStats {
   float mean = 0, saturatedPct = 0;
@@ -274,7 +350,6 @@ static std::shared_ptr<Frame> toJpegFrame(const camera_fb_t *fb) {
   const uint8_t *jpeg = fb->buf;
   size_t len = fb->len;
   if (encodeOnEsp32) {
-    if (lumaRequested.exchange(false)) measureLuma(fb);
     const int64_t t0 = esp_timer_get_time();
     const uint8_t *in = fb->buf;
     if (reinterpret_cast<uintptr_t>(in) % 16 != 0) {  // the encoder needs 16-byte aligned input
@@ -308,7 +383,308 @@ static std::shared_ptr<Frame> toJpegFrame(const camera_fb_t *fb) {
   return frame;
 }
 
-// Grabs a frame every 1/FPS seconds and publishes it as latestFrame.
+// ------------------------------------------------------------ LED reader ---
+
+static bool clockSet() { return time(nullptr) > 1700000000; }
+
+// ISO 8601 local time with offset, e.g. 2026-12-12T09:30:00+00:00; empty if the clock isn't set.
+static void isoTime(time_t t, char *out, size_t n) {
+  out[0] = 0;
+  if (t < 1700000000 || n < 26) return;
+  struct tm tm;
+  localtime_r(&t, &tm);
+  size_t len = strftime(out, n, "%Y-%m-%dT%H:%M:%S%z", &tm);   // ...+0000
+  if (len == 24) {                                              // -> ...+00:00
+    out[25] = 0;
+    out[24] = out[23];
+    out[23] = out[22];
+    out[22] = ':';
+  }
+}
+
+static const char *stateName(ctek::State s) { return s == ctek::kOn ? "on" : s == ctek::kBlinking ? "blinking" : "off"; }
+
+// The current reading as JSON; call with ledMutex held. full adds peaks, layout and WiFi details.
+static int readingJson(char *out, size_t n, bool full) {
+  const ctek::Reading &r = ledReader.reading();
+  char mode[48], codes[ctek::kLeds + 1], now[32], since[32];
+  r.mode(mode, sizeof mode);
+  r.ledCodes(codes);
+  isoTime(time(nullptr), now, sizeof now);
+  isoTime(ledChangedAt, since, sizeof since);
+  int len = snprintf(out, n,
+                     "{\"seq\":%u,\"time\":\"%s\",\"uptime\":%u,\"valid\":%s,\"step\":%d,\"stage\":\"%s\","
+                     "\"mode\":\"%s\",\"power\":\"%s\",\"error\":\"%s\",\"leds\":\"%s\",\"since\":\"%s\"",
+                     (unsigned)ledSeq, now, (unsigned)(millis() / 1000), r.valid ? "true" : "false", r.step,
+                     r.stage(), mode, stateName(r.leds[ctek::kPower]), stateName(r.leds[ctek::kError]), codes, since);
+  if (full && len < (int)n) {
+    const ctek::Layout &l = ledReader.layout();
+    char cal[32];
+    isoTime(l.calibratedAt, cal, sizeof cal);
+    len += snprintf(out + len, n - len, ",\"peaks\":[");
+    for (int i = 0; i < ctek::kLeds && len < (int)n; i++) len += snprintf(out + len, n - len, "%s%d", i ? "," : "", r.peaks[i]);
+    if (len < (int)n)
+      len += snprintf(out + len, n - len,
+                      "],\"background\":%u,\"threshold\":%u,\"exposure\":%u,\"layout\":\"%s\",\"calibrated\":\"%s\","
+                      "\"rssi\":%d,\"free_ram_kb\":%u,\"viewers\":%d,\"event_clients\":%d,\"sd\":%s,\"sd_used_mb\":%u,"
+                      "\"sd_size_mb\":%u",
+                      r.background, l.threshold, l.exposure, l.matched ? "discovered" : "default", cal, WiFi.RSSI(),
+                      (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), streamClients.load(),
+                      eventClients.load(), sdOk ? "true" : "false", (unsigned)sdUsedMb.load(),
+                      (unsigned)sdSizeMb.load());
+  }
+  if (len < (int)n) len += snprintf(out + len, n - len, "}");
+  return std::min(len, (int)n - 1);
+}
+
+// ---------------------------------------------------------------- microSD ---
+
+static void startSd() {
+  SD_MMC.setPins(SD_PIN_CLK, SD_PIN_CMD, SD_PIN_D0);
+  // 1-bit mode; never format: a card that won't mount is left alone.
+  if (!SD_MMC.begin("/sdcard", true, false, SDMMC_FREQ_DEFAULT, 5)) {
+    LOG("microSD: no card, or it can't be read (needs FAT); logging to the card is off");
+    return;
+  }
+  SD_MMC.mkdir("/ctek");
+  SD_MMC.mkdir(SNAPS_DIR);
+  sdSizeMb = SD_MMC.cardSize() / (1024 * 1024);
+  sdUsedMb = SD_MMC.usedBytes() / (1024 * 1024);
+  sdOk = true;
+  LOG("microSD: %u MB card, %u MB used", (unsigned)sdSizeMb.load(), (unsigned)sdUsedMb.load());
+}
+
+static void sdAppend(const char *path, const char *line) {
+  if (!sdOk) return;
+  std::lock_guard<std::mutex> lock(sdMutex);
+  File f = SD_MMC.open(path, FILE_APPEND);
+  if (!f) return;
+  f.print(line);
+  f.print('\n');
+  f.close();
+}
+
+// Saves a JPEG to the card as /ctek/snaps/YYYYMMDD-HHMMSS.jpg (or up<uptime>.jpg before the
+// clock is set). Returns the file name, or "" if not saved.
+static String saveSnapshot(const Frame &frame) {
+  if (!sdOk) return String();
+  char name[40];
+  const time_t now = time(nullptr);
+  if (clockSet()) {
+    struct tm tm;
+    localtime_r(&now, &tm);
+    strftime(name, sizeof name, "%Y%m%d-%H%M%S.jpg", &tm);
+  } else {
+    snprintf(name, sizeof name, "up%08u.jpg", (unsigned)(millis() / 1000));
+  }
+  std::lock_guard<std::mutex> lock(sdMutex);
+  File f = SD_MMC.open(String(SNAPS_DIR) + "/" + name, FILE_WRITE);
+  if (!f) return String();
+  const bool ok = f.write(frame.data, frame.len) == frame.len;
+  f.close();
+  return ok ? String(name) : String();
+}
+
+// Records a change of reading: bumps ledSeq, keeps it in the history, logs it, and copies its
+// JSON to out for the microSD log. ledMutex held.
+static void recordChange(char *out, size_t n) {
+  ledSeq++;
+  if (clockSet()) ledChangedAt = time(nullptr);
+  readingJson(out, n, false);
+  if (history) {
+    strlcpy(history[historyNext].json, out, sizeof history[historyNext].json);
+    historyNext = (historyNext + 1) % HISTORY_SIZE;
+    if (historyCount < HISTORY_SIZE) historyCount++;
+  }
+  const ctek::Reading &r = ledReader.reading();
+  char mode[48], codes[ctek::kLeds + 1];
+  r.mode(mode, sizeof mode);
+  r.ledCodes(codes);
+  LOG("LEDs: step %d/8 %s, mode %s, power %s, error %s (%s)", r.step, r.stage(), mode,
+      stateName(r.leds[ctek::kPower]), stateName(r.leds[ctek::kError]), codes);
+}
+
+// Called by the capture task for every raw frame. Returns true if the reading changed.
+static bool sampleLeds(const camera_fb_t *fb) {
+  if (rawRequested.load() && rawCopy) {   // a copy for discovery
+    memcpy(rawCopy, fb->buf, std::min(fb->len, (size_t)frameWidth * frameHeight * 2));
+    rawRequested = false;
+    rawSeq++;
+  }
+  if (calibrating) return false;          // exposure is being changed: readings would be wrong
+  const ctek::Yuv422 f = {fb->buf, (int)fb->width, (int)fb->height};
+  bool changed;
+  char json[sizeof(LedEvent::json)];
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    changed = ledReader.sample(f) && ledReader.reading().valid;
+    if (changed) recordChange(json, sizeof json);
+  }
+  statLedSamples++;
+  if (changed) {
+    ledCond.notify_all();
+    sdAppend(CHANGES_LOG, json);
+  }
+  return changed;
+}
+
+static void saveLayout(const ctek::Layout &l) {
+  prefs.begin("ctek", false);
+  prefs.putBytes("layout", &l, sizeof l);
+  prefs.end();
+}
+
+static bool loadLayout(ctek::Layout &l) {
+  if (!prefs.begin("ctek", true)) return false;   // namespace not created yet
+  ctek::Layout tmp;
+  bool ok = prefs.getBytesLength("layout") == sizeof tmp && prefs.getBytes("layout", &tmp, sizeof tmp) == sizeof tmp &&
+            tmp.version == 2;
+  prefs.end();
+  if (ok) l = tmp;
+  return ok;
+}
+
+static bool isGc0308() {
+  sensor_t *s = esp_camera_sensor_get();
+  return s && s->id.PID == GC0308_PID;
+}
+
+// Auto exposure (layout exposure 0), or the layout's fixed exposure and gain. GC0308 only: its
+// auto exposure is switched by bit 7 of register 0xD2 (see the README's manual exposure notes).
+static void applyExposure(const ctek::Layout &l) {
+  if (!isGc0308()) return;
+  sensor_t *s = esp_camera_sensor_get();
+  if (l.exposure == 0) {
+    writeReg(s, 0xd2, 0x90);
+    return;
+  }
+  writeReg(s, 0xd2, 0x10);
+  writeReg(s, 0x03, (l.exposure >> 8) & 0x0f);
+  writeReg(s, 0x04, l.exposure & 0xff);
+  writeReg(s, 0x50, l.gain);
+}
+
+// Copies the next raw frame into rawCopy. False if none arrives within 3 s.
+static bool grabRawFrame() {
+  if (!rawCopy) rawCopy = static_cast<uint8_t *>(heap_caps_malloc((size_t)frameWidth * frameHeight * 2, MALLOC_CAP_SPIRAM));
+  if (!rawCopy) return false;
+  const uint32_t before = rawSeq.load(), start = millis();
+  rawRequested = true;
+  while (rawSeq.load() == before && millis() - start < 3000) delay(10);
+  if (rawSeq.load() != before) return true;
+  rawRequested = false;
+  return false;
+}
+
+// Brightest unlit and dimmest lit LED in rawCopy, at the discovered positions.
+static void litUnlitPeaks(const ctek::Discovery &d, int &litMin, int &unlitMax) {
+  const ctek::Yuv422 f = {rawCopy, frameWidth, frameHeight};
+  litMin = 999;
+  unlitMax = 0;
+  for (int i = 0; i < ctek::kLeds; i++) {
+    const int x = lroundf(d.layout.x[i]), y = lroundf(d.layout.y[i]);
+    if (x < 0 || y < 0 || x >= frameWidth || y >= frameHeight) continue;
+    const int p = ctek::peakAt(f, x, y, d.layout.radius);
+    if (d.spotFor[i] >= 0) litMin = std::min(litMin, p);
+    else unlitMax = std::max(unlitMax, p);
+  }
+}
+
+// Brightness tuning: with the positions found, tries fixed exposures and keeps the one that best
+// separates lit LEDs from unlit ones (whose glow comes from lit neighbours), if it beats auto
+// exposure by a clear margin. Sets the layout's exposure, gain and threshold.
+struct ExposureTrial {
+  uint16_t exposure;
+  int litMin, unlitMax;
+};
+static ExposureTrial exposureTrials[9];
+static int exposureTrialCount = 0;
+
+static void tuneExposure(ctek::Discovery &d) {
+  exposureTrialCount = 0;
+  int aeLit, aeUnlit;
+  litUnlitPeaks(d, aeLit, aeUnlit);                       // rawCopy is still the auto-exposure frame
+  exposureTrials[exposureTrialCount++] = {0, aeLit, aeUnlit};
+  int bestMargin = aeLit - aeUnlit, bestLit = aeLit, bestUnlit = aeUnlit;
+  uint16_t bestExposure = 0;
+  if (!isGc0308()) return;
+  static const uint16_t candidates[] = {4, 8, 16, 32, 64, 128, 256, 512};
+  ctek::Layout trial = d.layout;
+  trial.gain = 0x14;   // the sensor's default global gain
+  for (uint16_t e : candidates) {
+    trial.exposure = e;
+    applyExposure(trial);
+    delay(350);        // a new exposure applies from the next frame; skip a couple
+    if (!grabRawFrame()) break;
+    int lit, unlit;
+    litUnlitPeaks(d, lit, unlit);
+    exposureTrials[exposureTrialCount++] = {e, lit, unlit};
+    if (lit >= 150 && lit - unlit > bestMargin + 10) {
+      bestMargin = lit - unlit;
+      bestLit = lit;
+      bestUnlit = unlit;
+      bestExposure = e;
+    }
+  }
+  d.layout.gain = 0x14;
+  d.layout.exposure = bestExposure;
+  if (bestExposure) d.layout.threshold = std::min(250, (int)lroundf(bestUnlit + 0.6f * (bestLit - bestUnlit)));
+  LOG("Brightness tuning: %s (lit LEDs >= %d, unlit <= %d, threshold %u)",
+      bestExposure ? "fixed exposure chosen" : "auto exposure kept", bestLit, bestUnlit, d.layout.threshold);
+}
+
+// Finds the LEDs in a fresh raw frame (under auto exposure), then tunes the brightness. Saves and
+// applies the layout if save and it's sound; otherwise puts the previous exposure back.
+static bool runDiscovery(ctek::Discovery &d, bool save, bool &saved) {
+  saved = false;
+  if (!encodeOnEsp32) {
+    snprintf(d.message, sizeof d.message, "needs a sensor that sends raw frames");
+    return false;
+  }
+  ctek::Layout previous;
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    previous = ledReader.layout();
+  }
+  calibrating = true;
+  ctek::Layout autoExposure = previous;
+  autoExposure.exposure = 0;
+  if (previous.exposure) {
+    applyExposure(autoExposure);
+    delay(2500);       // auto exposure settles
+  }
+  const bool grabbed = grabRawFrame();
+  if (grabbed) {
+    d = ctek::discover({rawCopy, frameWidth, frameHeight});
+    if (d.ok) tuneExposure(d);
+  } else {
+    snprintf(d.message, sizeof d.message, "no frame from the camera (or out of memory)");
+  }
+  if (save && d.ok) {
+    d.layout.calibratedAt = clockSet() ? time(nullptr) : 0;
+    applyExposure(d.layout);
+    {
+      std::lock_guard<std::mutex> lock(ledMutex);
+      ledReader.setLayout(d.layout);
+      ledSeq++;
+    }
+    ledCond.notify_all();
+    saveLayout(d.layout);
+    saved = true;
+  } else {
+    applyExposure(previous);
+  }
+  calibrating = false;
+  if (!grabbed) return false;
+  LOG("LED discovery: %s; %d lit LEDs matched of %u spots, fit error %.1f px, spacing %.1f px, rotation %.1f deg, "
+      "exposure %u, threshold %u, %u ms%s",
+      d.message, d.layout.matched, (unsigned)d.spots.size(), d.layout.rms, d.layout.pitch, d.rotationDeg,
+      d.layout.exposure, d.layout.threshold, (unsigned)d.ms, saved ? "; saved" : "");
+  return true;
+}
+
+// Grabs a frame every 1/FPS seconds: reads the LEDs from it, and publishes it as latestFrame if
+// anyone wants a JPEG.
 static void captureTask(void *) {
   const int64_t frameUs = 1000000 / FPS;
   int64_t nextUs = esp_timer_get_time();
@@ -318,6 +694,10 @@ static void captureTask(void *) {
     if (waitUs > 0) vTaskDelay(pdMS_TO_TICKS(waitUs / 1000));
     nextUs += frameUs;
     if (nextUs < esp_timer_get_time()) nextUs = esp_timer_get_time();  // fell behind: don't try to catch up
+    if (otaInProgress) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
 
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {
@@ -330,13 +710,30 @@ static void captureTask(void *) {
     }
     failures = 0;
 
+    bool changed = false;
+    if (encodeOnEsp32) {
+      if (lumaRequested.exchange(false)) measureLuma(fb);
+      changed = sampleLeds(fb);
+    }
+    const bool snapToCard = changed && sdOk;   // keep a picture of every change
+    const bool wanted = snapToCard || streamClients.load() > 0 || (int32_t)(jpegWantedUntil.load() - millis()) > 0;
+    if (!wanted && encodeOnEsp32) {
+      esp_camera_fb_return(fb);
+      continue;
+    }
+
     std::shared_ptr<Frame> frame = toJpegFrame(fb);
     esp_camera_fb_return(fb);
     if (!frame) continue;
+    if (snapToCard) {
+      String name = saveSnapshot(*frame);
+      if (name.length()) LOG("Picture of the change saved to the card: %s", name.c_str());
+    }
 
     {
       std::lock_guard<std::mutex> lock(frameMutex);
       frame->seq = latestFrame ? latestFrame->seq + 1 : 1;
+      frame->capturedMs = millis();
       latestFrame = frame;
     }
     frameCond.notify_all();
@@ -344,6 +741,8 @@ static void captureTask(void *) {
     statBytes += frame->len;
   }
 }
+
+static void requestJpeg() { jpegWantedUntil = millis() + JPEG_ON_DEMAND_MS; }
 
 static FramePtr currentFrame() {
   std::lock_guard<std::mutex> lock(frameMutex);
@@ -374,7 +773,11 @@ static bool writeAll(WiFiClient &c, const void *data, size_t len) {
 static const char *reasonPhrase(int code) {
   switch (code) {
     case 200: return "OK";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 411: return "Length Required";
+    case 500: return "Internal Server Error";
     case 501: return "Not Implemented";
     case 503: return "Service Unavailable";
     default: return "Error";
@@ -382,15 +785,20 @@ static const char *reasonPhrase(int code) {
 }
 
 static bool sendResponse(WiFiClient &c, int code, const char *type, const void *body, size_t len) {
-  char head[256];
+  char head[300];
   int n = snprintf(head, sizeof head,
                    "HTTP/1.1 %d %s\r\n"
                    "Content-Type: %s\r\n"
                    "Content-Length: %u\r\n"
                    "Cache-Control: no-cache, private\r\n"
+                   "Access-Control-Allow-Origin: *\r\n"
                    "Connection: close\r\n\r\n",
                    code, reasonPhrase(code), type, (unsigned)len);
   return writeAll(c, head, n) && writeAll(c, body, len);
+}
+
+static bool sendJson(WiFiClient &c, const char *json, size_t len) {
+  return sendResponse(c, 200, "application/json", json, len);
 }
 
 static void sendError(WiFiClient &c, int code, const char *message) {
@@ -400,35 +808,54 @@ static void sendError(WiFiClient &c, int code, const char *message) {
   sendResponse(c, code, "text/html; charset=utf-8", body, n);
 }
 
-// Reads the request line ("GET /path HTTP/1.1") and skips the headers.
-static bool readRequest(WiFiClient &c, String &method, String &path) {
+// Reads the request line ("GET /path?query HTTP/1.1") and the headers, keeping Content-Length.
+// Leaves any body unread.
+static bool readRequest(WiFiClient &c, Request &req) {
   String line;
-  bool inFirstLine = true;
-  uint32_t last4 = 0;  // the last four bytes received, to spot the blank line ending the headers
-  const uint32_t deadline = millis() + 3000;
+  bool first = true;
+  const uint32_t deadline = millis() + 5000;
   while (c.connected() && (int32_t)(deadline - millis()) > 0) {
     int b = c.read();
     if (b < 0) {
       delay(2);
       continue;
     }
-    last4 = (last4 << 8) | (uint8_t)b;
-    if (inFirstLine) {
-      if (b == '\n') inFirstLine = false;
-      else if (b != '\r' && line.length() < 256) line += (char)b;
+    if (b != '\n') {
+      if (b != '\r' && line.length() < 512) line += (char)b;
+      continue;
     }
-    if (last4 == 0x0D0A0D0A) {
+    if (first) {
+      first = false;
       int sp1 = line.indexOf(' ');
       int sp2 = line.indexOf(' ', sp1 + 1);
       if (sp1 < 0) return false;
-      method = line.substring(0, sp1);
-      path = line.substring(sp1 + 1, sp2 < 0 ? line.length() : sp2);
-      int q = path.indexOf('?');
-      if (q >= 0) path.remove(q);
-      return true;
+      req.method = line.substring(0, sp1);
+      String target = line.substring(sp1 + 1, sp2 < 0 ? line.length() : sp2);
+      int q = target.indexOf('?');
+      req.path = q < 0 ? target : target.substring(0, q);
+      req.query = q < 0 ? String() : target.substring(q + 1);
+    } else if (line.length() == 0) {
+      return true;   // blank line: end of headers
+    } else if (line.length() > 15 && line.substring(0, 15).equalsIgnoreCase("content-length:")) {
+      req.contentLength = strtoul(line.c_str() + 15, nullptr, 10);
     }
+    line = "";
   }
   return false;
+}
+
+// Value of name=value in a query string ("" if absent). No URL decoding: values here are plain.
+static String queryParam(const String &query, const char *name) {
+  const size_t nameLen = strlen(name);
+  int start = 0;
+  while (start < (int)query.length()) {
+    int end = query.indexOf('&', start);
+    if (end < 0) end = query.length();
+    if (end - start > (int)nameLen && query.substring(start, start + nameLen) == name && query[start + nameLen] == '=')
+      return query.substring(start + nameLen + 1, end);
+    start = end + 1;
+  }
+  return String();
 }
 
 static void streamTo(WiFiClient &c, const String &ip) {
@@ -441,10 +868,11 @@ static void streamTo(WiFiClient &c, const String &ip) {
       "Content-Type: multipart/x-mixed-replace; boundary=FRAME\r\n\r\n";
   if (!writeAll(c, head, sizeof head - 1)) return;
 
-  int clients = ++streamClients;
+  int clients = ++streamClients;   // the capture task encodes while this is above 0
   LOG("%s stream started (%d viewer%s)", ip.c_str(), clients, clients == 1 ? "" : "s");
   const uint32_t startMs = millis();
-  uint32_t sent = 0, lastSeq = 0;
+  FramePtr old = currentFrame();   // may be stale: start from the next one
+  uint32_t sent = 0, lastSeq = old ? old->seq : 0;
   const char *why = "disconnected";
   for (;;) {
     FramePtr f = nextFrame(lastSeq);
@@ -465,27 +893,404 @@ static void streamTo(WiFiClient &c, const String &ip) {
       sent, secs > 0 ? sent / secs : 0.0f, clients, clients == 1 ? "" : "s");
 }
 
-static void handleConnection(WiFiClient &c) {
-  String method, path;
-  if (!readRequest(c, method, path)) return;
-  const String ip = c.remoteIP().toString();
+// The charger page: a fresh picture with each LED's state drawn over it, updated live from
+// /events. The picture refreshes every minute (or on request); readings arrive as they change.
+static const char CHARGER_PAGE[] = R"HTML(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CTEK charger</title>
+<style>
+body{margin:0;background:#111;color:#ddd;font-family:system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:10px}
+h1{font-size:1.5rem;margin:.3em 0}
+#sub{color:#bbb;margin-bottom:.6em}
+#wrap{position:relative;background:#000;line-height:0}
+#wrap img{width:100%;height:auto;min-height:120px}
+#wrap svg{position:absolute;left:0;top:0;width:100%;height:100%}
+button{background:#333;color:#eee;border:1px solid #555;border-radius:4px;padding:.4em .8em;margin:.2em .3em .2em 0}
+a{color:#8ab4f8}
+#msg{color:#e9a23b}
+#meta{color:#888;font-size:.9em}
+@keyframes blink{50%{opacity:.15}}
+.b{animation:blink 1s infinite}
+</style></head><body><main>
+<h1 id="step">Connecting&hellip;</h1>
+<div id="sub"></div>
+<div id="wrap"><img id="img" alt="The charger"><svg id="ov" viewBox="0 0 640 480"></svg></div>
+<p><button id="pic">New picture</button><label><input type="checkbox" id="auto" checked> new picture every minute</label></p>
+<p><button id="cal">Find the LEDs</button> <a href="live">Live video</a> &middot; <a href="history">History</a> &middot;
+<a href="log">Card log</a> &middot; <a href="snaps">Card pictures</a> &middot; <a href="status">Status</a></p>
+<p id="msg"></p>
+<p id="meta"></p>
+</main><script>
+const $=id=>document.getElementById(id);
+const MODES={motorcycle:'Motorcycle',car:'Car',agm:'AGM',recond:'RECOND'};
+let L=null,S=null;
+const colour=i=>i==0?'#ff4040':(i==1||i==8||i==9)?'#4f4':'#ffa030';
+async function layout(){
+  L=await (await fetch('layout')).json();
+  $('msg').textContent=L.matched?'':'Using the built-in LED positions. After moving the camera, press "Find the LEDs" while the charger is charging.';
+  draw();
+}
+function pic(){$('img').src='snapshot.jpg?t='+Date.now();}
+function draw(){
+  if(!L)return;
+  const o=$('ov'),r=Math.max(4,L.pitch*.45);
+  o.setAttribute('viewBox','0 0 '+L.width+' '+L.height);
+  let h='';
+  for(let i=0;i<L.names.length;i++){
+    const s=S?S.leds[i]:'0',on=s!='0',c=colour(i);
+    h+='<circle cx="'+L.x[i]+'" cy="'+L.y[i]+'" r="'+r+'" fill="'+(on?c:'none')+'" fill-opacity=".35" stroke="'+(on?c:'#888')+
+       '" stroke-width="'+(on?2:1)+'"'+(on?'':' stroke-dasharray="2 2"')+(s=='b'?' class="b"':'')+'/>';
+    h+='<text x="'+L.x[i]+'" y="'+(L.y[i]+r+10)+'" fill="'+(on?c:'#999')+'" font-size="10" text-anchor="middle">'+L.short[i]+'</text>';
+  }
+  o.innerHTML=h;
+}
+function when(t){return t?new Date(t).toLocaleString():'';}
+function show(s){
+  S=s;
+  $('step').textContent=!s.valid?'Reading the LEDs…':s.step?'Step '+s.step+'/8 · '+s.stage:'No step light lit';
+  const mode=s.mode=='none'?'none lit':s.mode.split('+').map(m=>MODES[m]||m).join(' + ');
+  const blink=s.leds.indexOf('b')>=0?' · some lights blinking':'';
+  $('sub').textContent='Program: '+mode+' · power '+s.power+' · error '+s.error+blink;
+  $('meta').textContent=(s.since?'Last change '+when(s.since)+' · ':'')+'updated '+(s.time?when(s.time):'(clock not set)')+
+    (s.rssi?' · WiFi '+s.rssi+' dBm':'');
+  draw();
+}
+function events(){
+  const es=new EventSource('events');
+  es.onmessage=e=>show(JSON.parse(e.data));
+  es.onerror=()=>{$('meta').textContent='Connection lost; reconnecting…';};
+}
+$('pic').onclick=pic;
+setInterval(()=>{if($('auto').checked)pic();},60000);
+$('cal').onclick=async()=>{
+  if(!confirm('Find the LED positions now, from the lights that are lit? Do this after moving the camera, while the charger is charging.'))return;
+  $('msg').textContent='Finding the LEDs…';
+  try{
+    const r=await (await fetch('calibrate',{method:'POST'})).json();
+    $('msg').textContent=r.saved?'Found and saved: '+r.matched+' lit LEDs, fit error '+r.rms.toFixed(1)+' px, spacing '+r.pitch.toFixed(1)+
+                                 ' px; '+(r.exposure?'fixed exposure '+r.exposure:'auto exposure')+', threshold '+r.threshold+'.'
+                                :'Not saved: '+r.message;
+    await layout();pic();
+  }catch(e){$('msg').textContent='Failed: '+e;}
+};
+layout().then(()=>{pic();events();});
+</script></body></html>
+)HTML";
 
-  if (method != "GET") {
-    sendError(c, 501, "Only GET is supported");
-    LOG("%s %s %s 501", ip.c_str(), method.c_str(), path.c_str());
-  } else if (path == "/" || path == "/index.html") {
-    sendResponse(c, 200, "text/html; charset=utf-8", page, strlen(page));
-    LOG("%s GET %s 200", ip.c_str(), path.c_str());
-  } else if (path == "/snapshot.jpg") {
-    FramePtr f = currentFrame();
-    if (!f) f = nextFrame(0);
-    if (f) {
-      sendResponse(c, 200, "image/jpeg", f->data, f->len);
-      LOG("%s GET %s 200 (%u bytes)", ip.c_str(), path.c_str(), (unsigned)f->len);
-    } else {
-      sendError(c, 503, "No frame available from camera");
-      LOG("%s GET %s 503", ip.c_str(), path.c_str());
+static void handleStatus(WiFiClient &c) {
+  char json[1024];
+  int len;
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    len = readingJson(json, sizeof json, true);
+  }
+  sendJson(c, json, len);
+}
+
+static void handleLayout(WiFiClient &c) {
+  char json[1400];
+  ctek::Layout l;
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    l = ledReader.layout();
+  }
+  char cal[32];
+  isoTime(l.calibratedAt, cal, sizeof cal);
+  int len = snprintf(json, sizeof json, "{\"width\":%d,\"height\":%d,\"pitch\":%.2f,\"threshold\":%u,\"radius\":%u,"
+                     "\"exposure\":%u,\"gain\":%u,\"matched\":%u,\"rms\":%.2f,\"calibrated\":\"%s\",\"names\":[",
+                     frameWidth, frameHeight, l.pitch, l.threshold, l.radius, l.exposure, l.gain, l.matched, l.rms, cal);
+  for (int i = 0; i < ctek::kLeds; i++) len += snprintf(json + len, sizeof json - len, "%s\"%s\"", i ? "," : "", ctek::kNames[i]);
+  len += snprintf(json + len, sizeof json - len, "],\"short\":[");
+  for (int i = 0; i < ctek::kLeds; i++) len += snprintf(json + len, sizeof json - len, "%s\"%s\"", i ? "," : "", ctek::kShortNames[i]);
+  len += snprintf(json + len, sizeof json - len, "],\"x\":[");
+  for (int i = 0; i < ctek::kLeds; i++) len += snprintf(json + len, sizeof json - len, "%s%.1f", i ? "," : "", l.x[i]);
+  len += snprintf(json + len, sizeof json - len, "],\"y\":[");
+  for (int i = 0; i < ctek::kLeds; i++) len += snprintf(json + len, sizeof json - len, "%s%.1f", i ? "," : "", l.y[i]);
+  len += snprintf(json + len, sizeof json - len, "]}");
+  sendJson(c, json, len);
+}
+
+static void handleHistory(WiFiClient &c) {
+  const size_t cap = (size_t)HISTORY_SIZE * (sizeof(LedEvent) + 2) + 32;
+  char *json = static_cast<char *>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
+  if (!json) {
+    sendError(c, 503, "Out of memory");
+    return;
+  }
+  int len = snprintf(json, cap, "{\"changes\":[");
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    for (int i = 0; i < historyCount; i++) {   // oldest first
+      const int idx = (historyNext - historyCount + i + HISTORY_SIZE) % HISTORY_SIZE;
+      len += snprintf(json + len, cap - len, "%s%s", i ? ",\n" : "\n", history[idx].json);
     }
+  }
+  len += snprintf(json + len, cap - len, "\n]}\n");
+  sendJson(c, json, len);
+  heap_caps_free(json);
+}
+
+// Live readings as Server-Sent Events: the current reading at once, then one per change, with a
+// keep-alive comment every EVENTS_PING_MS. Browsers reconnect by themselves.
+static void handleEvents(WiFiClient &c, const String &ip) {
+  static const char head[] =
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: text/event-stream\r\n"
+      "Cache-Control: no-cache\r\n"
+      "Access-Control-Allow-Origin: *\r\n"
+      "Connection: close\r\n\r\n"
+      "retry: 5000\n\n";
+  if (!writeAll(c, head, sizeof head - 1)) return;
+  int clients = ++eventClients;
+  LOG("%s events started (%d feed%s)", ip.c_str(), clients, clients == 1 ? "" : "s");
+  std::unique_ptr<char[]> json(new char[1024]);
+  uint32_t sentSeq = 0;
+  bool first = true;
+  for (;;) {
+    int len = 0;
+    uint32_t seq;
+    {
+      std::unique_lock<std::mutex> lock(ledMutex);
+      if (!first)
+        ledCond.wait_for(lock, std::chrono::milliseconds(EVENTS_PING_MS),
+                         [&] { return ledSeq != sentSeq || otaInProgress.load(); });
+      seq = ledSeq;
+      if (first || seq != sentSeq) len = readingJson(json.get(), 1024, true);
+    }
+    if (otaInProgress) break;
+    bool ok;
+    if (len) {
+      ok = writeAll(c, "data: ", 6) && writeAll(c, json.get(), len) && writeAll(c, "\n\n", 2);
+      sentSeq = seq;
+      first = false;
+    } else {
+      ok = writeAll(c, ": ping\n\n", 8);
+    }
+    if (!ok || !c.connected()) break;
+  }
+  clients = --eventClients;
+  LOG("%s events ended; %d feed%s left", ip.c_str(), clients, clients == 1 ? "" : "s");
+}
+
+static const char *colourName(int c) {
+  return c == ctek::kGreen ? "green" : c == ctek::kOrange ? "orange" : c == ctek::kRed ? "red" : "unknown";
+}
+
+static void handleCalibrate(WiFiClient &c, const String &ip, bool save) {
+  std::unique_lock<std::mutex> busy(calibrateMutex, std::try_to_lock);
+  if (!busy.owns_lock()) {
+    sendError(c, 503, "LED discovery is already running");
+    return;
+  }
+  ctek::Discovery d;
+  bool saved = false;
+  if (!runDiscovery(d, save, saved)) {
+    char json[200];
+    int len = snprintf(json, sizeof json, "{\"ok\":false,\"saved\":false,\"message\":\"%s\"}", d.message);
+    sendJson(c, json, len);
+    return;
+  }
+  const size_t cap = 4096;
+  std::unique_ptr<char[]> json(new char[cap]);
+  char *j = json.get();
+  const ctek::Layout &l = d.layout;
+  int len = snprintf(j, cap,
+                     "{\"ok\":%s,\"saved\":%s,\"ambiguous\":%s,\"message\":\"%s\",\"ms\":%u,\"matched\":%u,"
+                     "\"rms\":%.2f,\"pitch\":%.2f,\"rotation\":%.1f,\"threshold\":%u,\"radius\":%u,\"exposure\":%u,"
+                     "\"gain\":%u,\"brightness_trials\":[",
+                     d.ok ? "true" : "false", saved ? "true" : "false", d.ambiguous ? "true" : "false", d.message,
+                     (unsigned)d.ms, l.matched, l.rms, l.pitch, d.rotationDeg, l.threshold, l.radius, l.exposure, l.gain);
+  for (int i = 0; d.ok && i < exposureTrialCount && len < (int)cap; i++)
+    len += snprintf(j + len, cap - len, "%s{\"exposure\":%u,\"lit_min\":%d,\"unlit_max\":%d}", i ? "," : "",
+                    exposureTrials[i].exposure, exposureTrials[i].litMin, exposureTrials[i].unlitMax);
+  if (len < (int)cap) len += snprintf(j + len, cap - len, "],\"leds\":[");
+  for (int i = 0; i < ctek::kLeds && len < (int)cap; i++)
+    len += snprintf(j + len, cap - len, "%s{\"name\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"lit\":%s,\"peak\":%d}", i ? "," : "",
+                    ctek::kNames[i], l.x[i], l.y[i], d.spotFor[i] >= 0 ? "true" : "false", d.peaks[i]);
+  if (len < (int)cap) len += snprintf(j + len, cap - len, "],\"spots\":[");
+  for (size_t k = 0; k < d.spots.size() && len < (int)cap; k++)
+    len += snprintf(j + len, cap - len, "%s{\"x\":%.1f,\"y\":%.1f,\"area\":%d,\"colour\":\"%s\"}", k ? "," : "",
+                    d.spots[k].x, d.spots[k].y, d.spots[k].area, colourName(d.spots[k].colour));
+  if (len < (int)cap) len += snprintf(j + len, cap - len, "]}\n");
+  sendJson(c, j, std::min(len, (int)cap - 1));
+  LOG("%s %s /calibrate: %s", ip.c_str(), save ? "POST" : "GET", d.message);
+}
+
+// Installs a firmware image sent as the request body. The key must match OTA_KEY in secrets.h.
+static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
+#ifndef OTA_KEY
+  sendError(c, 501, "Updates over WiFi are off: no OTA_KEY in secrets.h");
+#else
+  if (queryParam(req.query, "key") != OTA_KEY) {
+    sendError(c, 403, "Wrong or missing key");
+    LOG("%s POST /update refused: wrong key", ip.c_str());
+    return;
+  }
+  if (req.contentLength == 0) {
+    sendError(c, 411, "Send the firmware as the body, with a Content-Length");
+    return;
+  }
+  LOG("%s firmware update: receiving %u bytes", ip.c_str(), (unsigned)req.contentLength);
+  otaInProgress = true;
+  ledCond.notify_all();      // let /events feeds close
+  frameCond.notify_all();
+  delay(500);                // the capture task finishes its frame (grab + encode < 200 ms) and idles
+  esp_camera_deinit();       // no camera DMA into PSRAM while flash is being written
+  bool ok = Update.begin(req.contentLength);
+  size_t left = req.contentLength;
+  static uint8_t buf[4096];
+  uint32_t lastData = millis();
+  while (ok && left > 0 && millis() - lastData < 30000) {
+    int avail = c.available();
+    if (avail <= 0) {
+      if (!c.connected()) break;
+      delay(5);
+      continue;
+    }
+    int n = c.read(buf, std::min({left, sizeof buf, (size_t)avail}));
+    if (n <= 0) continue;
+    if (Update.write(buf, n) != (size_t)n) ok = false;
+    left -= n;
+    lastData = millis();
+  }
+  ok = ok && left == 0 && Update.end(true);
+  if (ok) {
+    static const char msg[] = "Firmware installed; restarting\n";
+    sendResponse(c, 200, "text/plain; charset=utf-8", msg, sizeof msg - 1);
+    LOG("Firmware update installed; restarting");
+  } else {
+    Update.abort();
+    char msg[120];
+    snprintf(msg, sizeof msg, "Update failed (%s, %u bytes not received); restarting with the old firmware",
+             Update.errorString(), (unsigned)left);
+    sendError(c, 500, msg);
+    LOG("%s", msg);
+  }
+  c.flush();
+  delay(500);
+  ESP.restart();
+#endif
+}
+
+// Sends a file from the microSD card, in chunks (the card lock is held only per chunk).
+static void serveSdFile(WiFiClient &c, const String &path, const char *type) {
+  if (!sdOk) {
+    sendError(c, 503, "No microSD card");
+    return;
+  }
+  File f;
+  {
+    std::lock_guard<std::mutex> lock(sdMutex);
+    f = SD_MMC.open(path, FILE_READ);
+  }
+  if (!f || f.isDirectory()) {
+    sendError(c, 404, "Not on the card");
+    return;
+  }
+  char head[256];
+  int n = snprintf(head, sizeof head,
+                   "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %u\r\nCache-Control: no-cache, private\r\n"
+                   "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                   type, (unsigned)f.size());
+  bool ok = writeAll(c, head, n);
+  std::unique_ptr<uint8_t[]> buf(new uint8_t[4096]);
+  while (ok) {
+    size_t got;
+    {
+      std::lock_guard<std::mutex> lock(sdMutex);
+      got = f.read(buf.get(), 4096);
+    }
+    if (got == 0) break;
+    ok = writeAll(c, buf.get(), got);
+  }
+  std::lock_guard<std::mutex> lock(sdMutex);
+  f.close();
+}
+
+// The pictures saved on the card, as JSON: {"snaps":[{"name":..,"size":..},...]}.
+static void handleSnapsList(WiFiClient &c) {
+  if (!sdOk) {
+    sendError(c, 503, "No microSD card");
+    return;
+  }
+  String json = "{\"snaps\":[";
+  {
+    std::lock_guard<std::mutex> lock(sdMutex);
+    File dir = SD_MMC.open(SNAPS_DIR);
+    bool first = true;
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+      if (!f.isDirectory()) {
+        json += first ? "\n" : ",\n";
+        json += "{\"name\":\"" + String(f.name()) + "\",\"size\":" + String((unsigned)f.size()) + "}";
+        first = false;
+      }
+      f.close();
+    }
+    dir.close();
+  }
+  json += "\n]}\n";
+  sendJson(c, json.c_str(), json.length());
+}
+
+static bool safeFileName(const String &name) {
+  if (name.isEmpty() || name.length() > 40) return false;
+  for (char ch : name)
+    if (!isalnum((unsigned char)ch) && ch != '-' && ch != '_' && ch != '.') return false;
+  return name.indexOf("..") < 0;
+}
+
+static void handleSnapshot(WiFiClient &c, const String &ip) {
+  requestJpeg();
+  FramePtr f = currentFrame();
+  if (!f || millis() - f->capturedMs > 1000) f = nextFrame(f ? f->seq : 0);   // wait for a fresh one
+  if (f) {
+    sendResponse(c, 200, "image/jpeg", f->data, f->len);
+    LOG("%s GET /snapshot.jpg 200 (%u bytes)", ip.c_str(), (unsigned)f->len);
+  } else {
+    sendError(c, 503, "No frame available from camera");
+    LOG("%s GET /snapshot.jpg 503", ip.c_str());
+  }
+}
+
+static void handleConnection(WiFiClient &c) {
+  Request req;
+  if (!readRequest(c, req)) return;
+  const String ip = c.remoteIP().toString();
+  const String &path = req.path;
+  const bool get = req.method == "GET", post = req.method == "POST";
+
+  if (otaInProgress) {
+    sendError(c, 503, "Installing new firmware");
+  } else if (post && path == "/update") {
+    handleUpdate(c, req, ip);
+  } else if (path == "/calibrate" && (get || post)) {
+    handleCalibrate(c, ip, post);
+  } else if (!get) {
+    sendError(c, 405, "Use GET (POST only for /calibrate and /update)");
+    LOG("%s %s %s 405", ip.c_str(), req.method.c_str(), path.c_str());
+  } else if (path == "/" || path == "/index.html") {
+    sendResponse(c, 200, "text/html; charset=utf-8", CHARGER_PAGE, sizeof CHARGER_PAGE - 1);
+  } else if (path == "/live") {
+    sendResponse(c, 200, "text/html; charset=utf-8", page, strlen(page));
+  } else if (path == "/status") {
+    handleStatus(c);
+  } else if (path == "/events") {
+    handleEvents(c, ip);
+  } else if (path == "/history") {
+    handleHistory(c);
+  } else if (path == "/layout") {
+    handleLayout(c);
+  } else if (path == "/log") {
+    serveSdFile(c, CHANGES_LOG, "application/x-ndjson");
+  } else if (path == "/statuslog") {
+    serveSdFile(c, STATUS_LOG, "application/x-ndjson");
+  } else if (path == "/snaps") {
+    handleSnapsList(c);
+  } else if (path.startsWith("/snaps/") && safeFileName(path.substring(7))) {
+    serveSdFile(c, String(SNAPS_DIR) + "/" + path.substring(7), "image/jpeg");
+  } else if (path == "/snapshot.jpg") {
+    handleSnapshot(c, ip);
   } else if (path == "/stream.mjpg") {
     streamTo(c, ip);
   } else {
@@ -536,8 +1341,9 @@ static void checkWiFi() {
     if (!announced) {
       announced = true;
       if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", PORT);  // ctek-esp32.local
-      LOG("Streaming %dx%d @ %d fps on http://%s:%u/ (%s), %.1f s after reset", frameWidth, frameHeight, FPS,
-          HOSTNAME, PORT, WiFi.localIP().toString().c_str(), millis() / 1000.0);
+      configTzTime(TIME_ZONE, "pool.ntp.org", "time.google.com");     // sets the clock in the background
+      LOG("Ready on http://%s:%u/ (%s): %dx%d @ %d fps, %.1f s after reset", HOSTNAME, PORT,
+          WiFi.localIP().toString().c_str(), frameWidth, frameHeight, FPS, millis() / 1000.0);
     }
   } else if (millis() - lastConnectedMs > WIFI_RESTART_MS) {
     LOG("No WiFi for %u s; restarting", (unsigned)(WIFI_RESTART_MS / 1000));
@@ -567,18 +1373,6 @@ static void printSnapshot() {
   }
   Serial.println("-----END JPEG-----");
   heap_caps_free(b64);
-}
-
-// GC0308 registers used for exposure tests (page 0). Raw register access doesn't
-// select the page, so select page 0 first.
-static int readReg(sensor_t *s, int reg) {
-  s->set_reg(s, 0xfe, 0xff, 0x00);
-  return s->get_reg(s, reg, 0xff);
-}
-
-static void writeReg(sensor_t *s, int reg, int value) {
-  s->set_reg(s, 0xfe, 0xff, 0x00);
-  s->set_reg(s, reg, 0xff, value);
 }
 
 static void printSensorState(sensor_t *s) {
@@ -625,6 +1419,15 @@ static void printLuma(int x, int y, int w, int h) {
 //   exp N             manual exposure: registers 0x03 (bits 11-8) and 0x04 (bits 7-0)
 //   gain N            global gain register 0x50
 //   state             exposure-related register values
+//   leds              the charger LED reading, as /status gives it
+//   cal / cal save    find the charger LEDs (and save the layout)
+static void printDiscovery(const ctek::Discovery &d, bool saved) {
+  LOG("discovery: %s%s", d.message, saved ? " (saved)" : "");
+  for (int i = 0; i < ctek::kLeds; i++)
+    LOG("  %-10s %6.1f,%6.1f  peak %3d  %s", ctek::kNames[i], d.layout.x[i], d.layout.y[i], d.peaks[i],
+        d.spotFor[i] >= 0 ? "lit" : "");
+}
+
 static void handleCommand(String line) {
   line.trim();
   char word[8] = "";
@@ -661,8 +1464,26 @@ static void handleCommand(String line) {
   } else if (cmd == "gain" && a[0]) {
     writeReg(s, 0x50, x & 0xff);
     printSensorState(s);
+  } else if (cmd == "leds") {
+    char json[1024];
+    {
+      std::lock_guard<std::mutex> lock(ledMutex);
+      readingJson(json, sizeof json, true);
+    }
+    LOG("%s", json);
+  } else if (cmd == "cal") {
+    std::unique_lock<std::mutex> busy(calibrateMutex, std::try_to_lock);
+    if (!busy.owns_lock()) {
+      LOG("discovery already running");
+      return;
+    }
+    ctek::Discovery d;
+    bool saved = false;
+    if (runDiscovery(d, strcmp(a, "save") == 0, saved)) printDiscovery(d, saved);
+    else LOG("discovery failed: %s", d.message);
   } else {
-    LOG("commands: s | y [X Y W H] | state | r REG | w REG VAL | aec 0|1 | agc 0|1 | exp N | gain N");
+    LOG("commands: s | y [X Y W H] | state | r REG | w REG VAL | aec 0|1 | agc 0|1 | exp N | gain N | leds | "
+        "cal [save]");
   }
 }
 
@@ -692,6 +1513,15 @@ void setup() {
     delay(10000);  // like the Pi service's RestartSec=10
     ESP.restart();
   }
+  ctek::Layout layout = ctek::defaultLayout();
+  const bool stored = loadLayout(layout);
+  ledReader.setLayout(layout);
+  applyExposure(layout);
+  LOG("LED layout: %s (%u lit LEDs, fit error %.1f px, spacing %.1f px, threshold %u, %s)",
+      stored ? "found by discovery, from flash" : "built-in default", layout.matched, layout.rms, layout.pitch,
+      layout.threshold, layout.exposure ? "fixed exposure" : "auto exposure");
+  startSd();
+  history = static_cast<LedEvent *>(heap_caps_calloc(HISTORY_SIZE, sizeof(LedEvent), MALLOC_CAP_SPIRAM));
   snprintf(page, sizeof page,
            "<!doctype html>\n"
            "<html lang=\"en\">\n"
@@ -709,7 +1539,7 @@ void setup() {
            "<body>\n"
            "<h1>%s camera &middot; %d&times;%d @ %d fps</h1>\n"
            "<img src=\"stream.mjpg\" width=\"%d\" height=\"%d\" alt=\"Live camera stream\">\n"
-           "<p><a href=\"snapshot.jpg\" download>Download snapshot</a></p>\n"
+           "<p><a href=\"/\">Charger readings</a> &middot; <a href=\"snapshot.jpg\" download>Download snapshot</a></p>\n"
            "</body>\n"
            "</html>\n",
            HOSTNAME, HOSTNAME, frameWidth, frameHeight, FPS, frameWidth, frameHeight);
@@ -731,26 +1561,48 @@ static void logStats() {
   uint32_t frames = statFrames.exchange(0);
   uint32_t bytes = statBytes.exchange(0);
   uint32_t encodeUs = statEncodeUs.exchange(0);
-  char encode[32] = "";
+  uint32_t ledSamples = statLedSamples.exchange(0);
+  char encode[32] = "", leds[64];
   if (encodeOnEsp32 && frames) snprintf(encode, sizeof encode, ", encode %.1f ms", encodeUs / 1000.0f / frames);
-  LOG("%.1f fps, %.1f KB/frame%s, %d viewer%s, RSSI %d dBm, free RAM %u KB, free PSRAM %u KB", frames / secs,
-      frames ? bytes / 1024.0f / frames : 0.0f, encode, streamClients.load(), streamClients.load() == 1 ? "" : "s",
-      WiFi.RSSI(), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-      (unsigned)(ESP.getFreePsram() / 1024));
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    const ctek::Reading &r = ledReader.reading();
+    snprintf(leds, sizeof leds, "step %d, power %s, error %s", r.step, stateName(r.leds[ctek::kPower]),
+             stateName(r.leds[ctek::kError]));
+  }
+  LOG("LEDs %.1f/s (%s); JPEG %.1f fps, %.1f KB/frame%s; %d viewer%s, %d event feed%s; RSSI %d dBm, free RAM %u KB, "
+      "free PSRAM %u KB",
+      ledSamples / secs, leds, frames / secs, frames ? bytes / 1024.0f / frames : 0.0f, encode, streamClients.load(),
+      streamClients.load() == 1 ? "" : "s", eventClients.load(), eventClients.load() == 1 ? "" : "s", WiFi.RSSI(),
+      (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(ESP.getFreePsram() / 1024));
+}
+
+// Every STATUS_LOG_EVERY_MS: the full status (reading, WiFi signal, memory) to the card.
+static void logStatusToCard() {
+  static uint32_t lastMs = 0;
+  if (!sdOk || millis() - lastMs < STATUS_LOG_EVERY_MS) return;
+  lastMs = millis();
+  sdUsedMb = SD_MMC.usedBytes() / (1024 * 1024);
+  char json[1024];
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    readingJson(json, sizeof json, true);
+  }
+  sdAppend(STATUS_LOG, json);
 }
 
 void loop() {
   WiFiClient client = server.accept();
   if (client) {
     if (openConnections >= MAX_CONNECTIONS) {
-      String method, path;
-      readRequest(client, method, path);
+      Request req;
+      readRequest(client, req);
       sendError(client, 503, "Too many connections");
       client.stop();
     } else {
       WiFiClient *owned = new WiFiClient(client);  // copies share the socket
       openConnections++;
-      if (xTaskCreate(connectionTask, "http", 6144, owned, CONNECTION_PRIORITY, nullptr) != pdPASS) {
+      if (xTaskCreate(connectionTask, "http", 8192, owned, CONNECTION_PRIORITY, nullptr) != pdPASS) {
         openConnections--;
         sendError(*owned, 503, "Out of memory");
         owned->stop();
@@ -761,6 +1613,7 @@ void loop() {
     delay(10);
   }
   logStats();
+  logStatusToCard();
   checkWiFi();
   serialCommands();
 }

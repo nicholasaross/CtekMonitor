@@ -30,6 +30,8 @@ frame rate, so the two can be compared. See [ESP32-S3 camera](#esp32-s3-camera-c
 | `tools/record-latency.py` | (run on the PC) | Saves every frame from both streams, named by its arrival time on the latency clock |
 | `tools/ctek-leds.ps1` | (run on the PC, PowerShell 7) | Reads the CTEK MXS 5.0's LEDs from the ESP32's snapshots: charging step, program, power, error |
 | `tools/ctek-mxs5-layout.json` | (read by `ctek-leds.ps1`) | Where each charger LED appears in the ESP32's picture, and the brightness threshold |
+| `tools/ctek-events.ps1` | (run on the PC) | Follows the ESP32's live LED readings (`/events`) and logs each change |
+| `tools/esp32-ota.ps1` | (run on the PC) | Builds the ESP32 firmware and installs it over WiFi |
 
 ## Hardware
 
@@ -248,15 +250,28 @@ or camera updates. The first two attempts were cut short by watchdog resets (see
 
 ## ESP32-S3 camera (`ctek-esp32`)
 
-A second camera for comparison: a Freenove ESP32-S3-WROOM board running
-`esp32-camera-stream/`, which serves the same three URLs as the Pi, at the same size and frame
-rate.
+A Freenove ESP32-S3-WROOM board running `esp32-camera-stream/`. It started as a second camera
+for comparison with the Pi (the same stream URLs, size and frame rate). It now watches the
+CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-esp32--ctek-mxs-50)).
 
 | URL | What it gives you |
 |---|---|
-| http://ctek-esp32:8000/ | Web page with the live stream |
+| http://ctek-esp32:8000/ | The charger: a picture with each LED's state drawn on it and the reading above, updated live |
+| http://ctek-esp32:8000/status | The current reading as JSON: step, stage, program, power, error, every LED's state and brightness, WiFi signal |
+| http://ctek-esp32:8000/events | Live readings ([Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events)): the current one on connecting, then one per change, with a keep-alive every 15 s |
+| http://ctek-esp32:8000/history | The last 100 changes, oldest first, as JSON |
+| http://ctek-esp32:8000/layout | Where each LED is in the picture, the threshold, and when it was found |
+| http://ctek-esp32:8000/calibrate | GET: find the LEDs in a fresh frame and show the result. POST: also save and use it |
+| http://ctek-esp32:8000/update?key=… | POST a firmware `.bin` to install it over WiFi (`tools/esp32-ota.ps1`) |
+| http://ctek-esp32:8000/log | Every change ever recorded, from the microSD card (one JSON object per line) |
+| http://ctek-esp32:8000/statuslog | A status line every 10 minutes from the card (reading, WiFi signal, memory) |
+| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>` |
+| http://ctek-esp32:8000/live | Web page with the live stream |
 | http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
-| http://ctek-esp32:8000/snapshot.jpg | The latest single frame as a JPEG |
+| http://ctek-esp32:8000/snapshot.jpg | A fresh single frame as a JPEG |
+
+The charger page and the JSON endpoints come with the firmware written on 2026-12-11, which
+hasn't been installed yet: until then the ESP32 serves only the stream, snapshot and page.
 
 `ctek-esp32.lan` (the router's DNS, from the DHCP hostname) and `ctek-esp32.local` (mDNS) also work.
 
@@ -265,11 +280,14 @@ rate.
 - **Board:** Freenove ESP32-S3-WROOM (kit FNK0085, [docs](https://docs.freenove.com/projects/fnk0085/en/latest/)).
   ESP32-S3 (revision v0.2): dual-core Xtensa LX7 at 240 MHz, 512 KB internal RAM, 8 MB octal
   PSRAM, 2.4 GHz WiFi built in. `esptool` detects **16 MB of flash**, so the module is an
-  **N16R8**, not an N8R8. The build uses 8 MB, which is plenty (the firmware is 1.1 MB).
+  **N16R8**, not an N8R8. The build uses 8 MB, which is plenty (the firmware is 1.3 MB, in
+  one of two 3.2 MB app partitions, so it can be updated over WiFi).
 - **Camera:** a **GalaxyCore GC0308**, a 0.3-megapixel sensor whose full resolution is 640×480.
   **It has no JPEG encoder**, so the ESP32 compresses every frame itself (see below). It sits in
   the board's camera connector, wired to the ESP32-S3-EYE pin map: XCLK 15, SDA 4, SCL 5,
   D0–D7 = 11, 9, 8, 10, 12, 18, 17, 16, VSYNC 6, HREF 7, PCLK 13 (no power-down or reset pin).
+- **microSD card:** 1 GB, in the board's slot (SD/MMC 1-bit mode: CLK 39, CMD 38, D0 40, as in
+  Freenove's example). It must be FAT-formatted; the firmware never formats it.
 - **USB:** use the port wired to the CH343 USB-serial chip. Windows shows it as
   "USB-Enhanced-SERIAL CH343 (COM3)". Flashing and the serial log both go through it.
 - **Network:** MAC `28:84:85:25:42:98`. It gets its address by DHCP (first seen at
@@ -284,13 +302,25 @@ rate.
   one of the two cores ~85% busy at 10 fps and tops out at **11.4 fps**. Swapping in an OV2640
   module would remove that work; the firmware picks it up automatically (untested here).
 - **One capture task, one task per viewer:** the capture task takes a frame every 1/`FPS` s,
-  encodes it into PSRAM, and wakes every viewer. Each connection has its own task, so a slow viewer
-  doesn't hold up the others. This is the same design as the Pi script.
+  reads the charger's LEDs from it (`ctek_leds.cpp`), and, **only while a picture or stream is
+  wanted**, encodes it into PSRAM and wakes every viewer. A snapshot keeps encoding on for 3 s; a
+  stream for as long as it's open. Each connection has its own task, so a slow viewer doesn't
+  hold up the others. This is the same design as the Pi script.
+- **Settings kept in flash:** the LED layout found by `/calibrate` (positions, threshold,
+  exposure) is stored in NVS (namespace `ctek`), so it survives restarts and firmware updates.
+- **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
+  that moment in `/ctek/snaps/` (named by date and time). Every 10 minutes a status line goes to
+  `/ctek/status.jsonl`. So nothing is lost while WiFi is down, and the record outlives restarts
+  (the in-memory `/history` keeps only the last 100). Pictures are ~15–30 KB, and the card holds
+  tens of thousands. Without a readable card the firmware carries on without it.
+- **Clock:** set from `pool.ntp.org` once WiFi is up, in UK time, for the timestamps in the
+  readings. Until then readings carry only the uptime.
 - **It recovers by restarting:** if WiFi stays down for 2 minutes, or 20 captures in a row fail.
   If the camera doesn't start, it restarts after 10 s (like the Pi service's `RestartSec=10`).
-- **Serial log** (115200 baud): the camera sensor, the WiFi connection (address, access point,
-  signal strength), each request, and every 10 s the frame rate, frame size, encode time,
-  viewers, signal and free memory, e.g.
+- **Serial log** (115200 baud): the camera sensor, the LED layout, the microSD card, the WiFi
+  connection (address, access point, signal strength), each request, each LED change, and every
+  10 s the LED sampling rate and reading, JPEG frame rate, frame size, encode time, viewers,
+  event feeds, signal and free memory. With the stream-only firmware that line looked like
   `10.0 fps, 21.6 KB/frame, encode 80.0 ms, 0 viewers, RSSI -41 dBm, free RAM 202 KB, free PSRAM 6642 KB`.
 - **USB serial commands** (one per line; not reachable over the network):
 
@@ -302,6 +332,8 @@ rate.
   | `r REG` / `w REG VAL` | Read / write a sensor register on page 0 (hex as `0x..`) |
   | `exp N` / `gain N` | Manual exposure (lines) / global gain; needs auto exposure off, see below |
   | `aec 0\|1` / `agc 0\|1` | The camera driver's auto exposure / gain switches (`aec` has no effect on the GC0308) |
+  | `leds` | The charger reading, as `/status` gives it |
+  | `cal` / `cal save` | Find the charger's LEDs and print each position (`save` also stores and uses the result) |
 
 Settings are constants at the top of `esp32-camera-stream.ino`:
 
@@ -314,7 +346,16 @@ Settings are constants at the top of `esp32-camera-stream.ino`:
 | `ENCODER_QUALITY` | 50 | ESP32 encoder, 1–100, higher is better. 50 gives ~22 KB frames, close to the Pi's ~20 KB; 70 gives ~28 KB |
 | `SENSOR_JPEG_QUALITY` | 10 | Only for sensors with their own encoder: 0–63, lower is better |
 | `GC0308_GREEN_GAIN` | 0x90 | GC0308 green pre-gain (0x80 = ×1); 0x90 removes this module's magenta tint (see [Results](#results)) |
-| `MAX_CONNECTIONS` | 6 | Open HTTP connections, streams included |
+| `MAX_CONNECTIONS` | 8 | Open HTTP connections, streams and event feeds included |
+| `JPEG_ON_DEMAND_MS` | 3000 | How long a snapshot request keeps JPEG encoding on |
+| `HISTORY_SIZE` | 100 | Changes kept for `/history` |
+| `EVENTS_PING_MS` | 15000 | Keep-alive interval on `/events` |
+| `TIME_ZONE` | UK (`GMT0BST,…`) | For timestamps |
+| `STATUS_LOG_EVERY_MS` | 600000 | How often a status line goes to the microSD card |
+| `SD_PIN_CLK` / `CMD` / `D0` | 39 / 38 / 40 | The Freenove board's microSD slot |
+
+`secrets.h` also holds `OTA_KEY`, the key for installing firmware over WiFi. Without it, `/update`
+is switched off.
 
 ### Manual exposure (for the LED reader)
 
@@ -452,7 +493,111 @@ gives every light's state and peak brightness.
 - **Positions:** measured for the lights that have been lit (power, steps 1–4, car, AGM). Step 5,
   motorcycle and RECOND come from their faint glow. Steps 6–8 are extrapolated along the row,
   and error from the panel's layout. Check those with `-Annotate` when they first light, and
-  edit the JSON file if they're off. If the camera moves in the box, re-measure with `-Find`.
+  edit the JSON file if they're off. If the camera moves in the box, run
+  `-Discover -SaveLayout` on a snapshot taken while the charger is charging (see below).
+
+### Finding the lights after the camera moves
+
+The LED positions depend on exactly where the camera sits, so they have to be found again
+whenever the ESP32 is moved, e.g. when it's unplugged to fit ferrites. **Discovery** does this
+from whichever LEDs are lit. It's in the ESP32 firmware (`/calibrate`, `cal`) and in
+`tools/ctek-leds.ps1 -Discover`; the two are the same algorithm.
+
+1. **Find the lit LEDs:** pixels at or above brightness 245, grouped into spots. Fragments of
+   one LED are merged when they're closer than two separate LEDs could be. Each spot's colour
+   (green or orange) comes from its halo, since the core is saturated white.
+2. **Fit a model of the panel:** the 14 LED centres as laid out on the MXS 5.0's front panel
+   (measured from CTEK's product photo). Every pair of spots is tried as every pair of LEDs. That
+   fixes the scale, rotation and position, so the camera can be at any angle and distance (LED
+   spacing 5–80 pixels).
+3. **Score each fit:** 10 points for each spot that lands on an LED, then adjustments:
+   - **Colour:** +1 when the spot's colour matches the LED's, −2 when it doesn't.
+   - **Steps:** −6 for each lit step whose previous step isn't lit, since steps light
+     cumulatively.
+
+   The lit power light and the car and AGM lights rule out the step row being shifted by one
+   place.
+4. **Refine:** a least-squares affine fit to the matched spots, which also allows for the camera
+   looking at the panel slightly from the side. Then project all 14 positions, unlit ones
+   included.
+5. **Set the threshold:** three-quarters of the way from the brightest unlit position to the
+   dimmest lit one (215–245), and the radius from the LED spacing.
+6. **Refuse to save a doubtful result:**
+   - **Too few lights:** fewer than 3 matched.
+   - **Ambiguous:** another placement that moves a lit LED by over half a spacing scores as
+     well.
+   - **No power light found.**
+7. **Tune the brightness** (ESP32 only, after a sound fit). How bright the LEDs look depends on
+   the distance and angle, and under auto exposure an unlit LED picks up glow from lit
+   neighbours (180–214 here, against 252–255 lit).
+   1. **Try fixed exposures:** 4, 8 … 512 lines at the sensor's default gain. At each, measure
+      the dimmest lit LED and the brightest unlit position.
+   2. **Choose:** keep the exposure that separates them best, if it beats auto exposure by at
+      least 10 and lit LEDs still read 150 or more. Otherwise stay on auto exposure.
+   3. **Set the threshold:** 60% of the way from unlit to lit at that exposure.
+   4. **Report:** `/calibrate`'s reply lists every exposure tried. With a fixed exposure the
+      pictures show little but the LEDs, which is all the overlay needs.
+
+   Discovery itself always runs under auto exposure, so the lit LEDs saturate as step 1
+   expects. A dry run (GET) puts the previous exposure back afterwards.
+
+**Tested on 2026-12-11** with the two saved pictures (steps 3 and 4) and copies of the step-4
+picture:
+- **Moved camera:** rotated by 8–180°, scaled 0.7–1.6× and shifted, then saved as JPEG at
+  quality 50.
+- **Other charger states:** steps 6, 7 and 8, and the error light, painted in from real lit LEDs.
+
+Every one found all 14 positions to within 1 pixel of the truth, at LED spacings of 8.7–19.9
+pixels, and the reader then read each state correctly. The firmware's version is a
+straight port. It compiles, but hasn't yet been run on the ESP32 (see the install steps
+below), and nor have brightness tuning, the microSD logging or updates over WiFi, which need the
+camera and card.
+
+**What it needs:** the charger charging, so that power, the car and AGM lights, and at least
+one step are lit. With only the power light lit (before charging), it refuses: one light can't
+place the panel.
+
+### Reading the lights on the ESP32
+
+The firmware written on 2026-12-11 reads the LEDs on the ESP32 from every raw frame, about 10
+times a second. Each LED is judged over the last 4 seconds (40 samples):
+- **On** if lit in at least 90% of samples.
+- **Off** if lit in at most 10%.
+- **Blinking** if in between and it changed at least twice.
+
+So a change takes up to ~4 s to show, and a single bad frame never does. The step is the
+highest step light that isn't off.
+
+- **Data:** `/status`, `/events` (live) and `/history`, from a few hundred bytes per change.
+  Over this link that's far more reliable than pictures.
+- **On the microSD card:** every change (`/log`), with a picture of it (`/snaps`), and status
+  every 10 minutes (`/statuslog`). The ESP32 keeps recording through WiFi dropouts.
+- **Pictures on demand:** `/snapshot.jpg`. JPEG encoding, ~85% of a core, runs only when a
+  picture is wanted.
+- **The charger page** at http://ctek-esp32:8000/:
+  - **Overlay:** a fresh picture with a circle on each LED: filled and coloured when lit,
+    dashed grey when off, pulsing when blinking.
+  - **Reading:** the step, program, power and error above it.
+  - **Updates:** the reading updates live from `/events`, and the picture every minute or on
+    request.
+  - **Find the LEDs:** a button that runs discovery and saves it.
+- **PC tools:**
+  - **`tools/ctek-events.ps1 -Log logs/ctek-events.log`:** follows `/events` and logs each
+    change, catching up from `/history` after a dropout.
+  - **`tools/esp32-ota.ps1`:** builds the firmware and installs it over WiFi.
+
+**Installing it** (once, by USB; after that `tools/esp32-ota.ps1` installs updates over WiFi):
+
+1. Take the ESP32 out of the box and connect it to the PC (COM3).
+2. Build and flash it as in [Building and flashing](#building-and-flashing). The layout starts
+   as the built-in positions from before the move. The serial log should show
+   `microSD: ... MB card` at start-up.
+3. Put the ESP32 back, fit the ferrites, and close the box.
+4. With the charger charging, open http://ctek-esp32:8000/, press **Find the LEDs**, and check
+   that the circles sit on the lit LEDs. It takes ~5–10 s: it finds the positions, then tunes
+   the brightness. From the PC instead:
+   `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`.
+5. For the PC-side reader too: `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout -Annotate leds.png`.
 
 ### WiFi in the box
 
@@ -473,10 +618,9 @@ gives every light's state and peak brightness.
   4. The ESP32 as far from the charger as the box allows, the antenna end of its module (the
      bare board beyond the metal can) facing the house.
   5. A mesh node nearer the box, for more signal over the noise.
-- **For the LED reader:** a reading is one ~5–30 KB snapshot, which still gets through between
-  drops. Running the reader on the ESP32 itself would only need a few bytes per change.
-- **Next time the box is open:** connect the ESP32 to the PC once to add signal-strength
-  reporting to its web page, and updates over WiFi.
+- **For the LED reader:** a reading from the PC is one ~5–30 KB snapshot, which still gets
+  through between drops. The firmware that reads the LEDs on the ESP32 needs only a few hundred
+  bytes per change, and `/status` reports the WiFi signal the ESP32 sees.
 
 An overnight log started on 2026-12-11 at 21:02 records loss every 10 minutes, with a snapshot
 of the charger's lights each time. It will show whether the link recovers when the charger
