@@ -28,6 +28,8 @@ frame rate, so the two can be compared. See [ESP32-S3 camera](#esp32-s3-camera-c
 | `tools/measure-stream.py` | (run on the PC) | Reads both streams at once and reports frame rate, frame timing, frame size and bandwidth |
 | `tools/latency-clock.py` | (run on the Pi when needed, from `/tmp`) | Serves a millisecond clock page for latency tests; the page keeps in step with the server's clock |
 | `tools/record-latency.py` | (run on the PC) | Saves every frame from both streams, named by its arrival time on the latency clock |
+| `tools/ctek-leds.ps1` | (run on the PC, PowerShell 7) | Reads the CTEK MXS 5.0's LEDs from the ESP32's snapshots: charging step, program, power, error |
+| `tools/ctek-mxs5-layout.json` | (read by `ctek-leds.ps1`) | Where each charger LED appears in the ESP32's picture, and the brightness threshold |
 
 ## Hardware
 
@@ -393,6 +395,89 @@ the ESP32 can send to one connection,** about 150–190 KB/s:
 
 Ways round it: smaller frames (a lower `ENCODER_QUALITY`; ~16 KB frames would give 10 fps), a
 closer access point, or building with ESP-IDF directly, where the TCP buffers can be enlarged.
+
+## The charger box (ESP32 + CTEK MXS 5.0)
+
+Since 2026-12-11 the ESP32 watches the charger's LEDs, which can't otherwise be seen.
+
+- **What's in the box:** a waterproof box outdoors holds the CTEK MXS 5.0, the ESP32 and a 4-way
+  power strip that powers both. The charger's leads go to the car.
+- **Power:** the ESP32 runs from a Raspberry Pi 27 W USB-C adapter. That's suitable: 5.1 V at up
+  to 5 A against the ESP32 and camera's well under 1 A, well regulated, isolated and mains
+  filtered. Check its rated operating temperature against winter lows outdoors.
+- **Address:** the ESP32 still gets 192.168.1.229 from the router (`ctek-esp32`).
+- **The picture:** in the dark box, auto exposure shows each lit LED as a saturated white dot with
+  a coloured halo. The panel sits low and left of centre.
+
+### The MXS 5.0's lights
+
+| Lights | Meaning |
+|---|---|
+| Step 1–8, one row (1–6 orange, 7–8 green) | 1 Desulphation, 2 Soft start, 3 Bulk, 4 Absorption, 5 Analyse, 6 Recond, 7 Float, 8 Pulse. So far each has stayed lit once reached, so the step is the highest lit light |
+| Motorcycle, car, AGM, RECOND, a row below | The charging program. Seen so far: car and AGM lit together, the AGM program |
+| Green, left of the mode row | Power |
+| Red, left of the step row | Error |
+
+Seen on 2026-12-11: before the charger was connected to the car, only the power light was lit.
+Once it was charging, the car and AGM lights came on, and the step lights went from 3 (Bulk) to
+4 (Absorption) during the evening.
+
+### Reading the lights: `tools/ctek-leds.ps1`
+
+```powershell
+pwsh tools/ctek-leds.ps1                                   # one reading from the ESP32
+pwsh tools/ctek-leds.ps1 -Watch -Every 60 -Log ctek.log    # print each change, log every reading
+pwsh tools/ctek-leds.ps1 -Frames 4                         # 4 snapshots; on in some = blinking
+pwsh tools/ctek-leds.ps1 -Image snap.jpg -Annotate leds.png  # check the layout on a picture
+pwsh tools/ctek-leds.ps1 -Image snap.jpg -Find             # list bright spots, to recalibrate
+```
+
+Output is one line, e.g. `step 4/8 Absorption  mode car+agm  power on  error off`. `-Json`
+gives every light's state and peak brightness.
+
+- **How it works:**
+  1. It fetches a snapshot, retrying up to 6 times, and rejects frames that arrive short.
+  2. It decodes the picture with .NET, so nothing needs installing.
+  3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
+     within 3 pixels. A light counts as lit if that peak is at least 220, and at least 80
+     above the picture's median.
+- **Why 220:** lit lights saturate, reading 252–255. Unlit lights pick up glow from their
+  neighbours, 12 pixels away. The motorcycle light reads 180–182 next to the lit car light,
+  RECOND 125–152, and an unlit step light next to a lit one 106–114. Lights with no lit
+  neighbour read the background (12–28).
+- **Tested** on three pictures: before charging, step 3 and step 4. All decoded correctly.
+- **Positions:** measured for the lights that have been lit (power, steps 1–4, car, AGM). Step 5,
+  motorcycle and RECOND come from their faint glow. Steps 6–8 are extrapolated along the row,
+  and error from the panel's layout. Check those with `-Annotate` when they first light, and
+  edit the JSON file if they're off. If the camera moves in the box, re-measure with `-Find`.
+
+### WiFi in the box
+
+- **The problem:** before the charger started charging the car (the lid may also have been open
+  then), the link was as good as indoors: 0% loss, ~20 ms. Once it was charging, with the lid
+  closed, it fell to **40–84% ping loss** with replies taking 90–1,100 ms. The stream then can't keep a connection, and frames
+  that do arrive are often cut short; the bottom of the picture is missing.
+- **Signal isn't the cause:** the router reports the ESP32 at **−64 dBm**, which should be
+  nearly loss-free. The router hears the ESP32 fine, but the ESP32 can't reliably hear the
+  router, a few centimetres from the charger. So the cause is noise from the charger at the
+  ESP32's end, while it's charging.
+- **Fixes, most effective first:**
+  1. An ESP32-S3 board with an antenna connector (a WROOM-1U module), with the antenna on the
+     far wall of the box or outside it through a waterproof gland.
+  2. Clip-on ferrites on the charger's battery and mains leads, where they leave the charger.
+  3. A ferrite on the ESP32's USB-C cable, next to the board (2–3 turns), and an EMI/RFI
+     filtered power strip.
+  4. The ESP32 as far from the charger as the box allows, the antenna end of its module (the
+     bare board beyond the metal can) facing the house.
+  5. A mesh node nearer the box, for more signal over the noise.
+- **For the LED reader:** a reading is one ~5–30 KB snapshot, which still gets through between
+  drops. Running the reader on the ESP32 itself would only need a few bytes per change.
+- **Next time the box is open:** connect the ESP32 to the PC once to add signal-strength
+  reporting to its web page, and updates over WiFi.
+
+An overnight log started on 2026-12-11 at 21:02 records loss every 10 minutes, with a snapshot
+of the charger's lights each time. It will show whether the link recovers when the charger
+reaches the low-current maintenance steps (7 and 8).
 
 ## Comparing the two cameras
 

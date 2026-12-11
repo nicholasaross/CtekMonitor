@@ -1,0 +1,23 @@
+{
+  "description": "CTEK MXS 5.0 LED positions in the ESP32 camera's 640x480 snapshot, as mounted in the charger box (2026-12-11). Measured from lit LEDs: power, step1-step4, car, agm; step5, motorcycle and recond from their faint glow; step6-step8 extrapolated along the row and error estimated from the panel layout: confirm these when they light.",
+  "radius": 3,
+  "minPeak": 220,
+  "minAboveBackground": 80,
+  "steps": ["Desulphation", "Soft start", "Bulk", "Absorption", "Analyse", "Recond", "Float", "Pulse"],
+  "leds": [
+    { "name": "error",      "x": 243, "y": 315 },
+    { "name": "power",      "x": 246, "y": 367 },
+    { "name": "step1",      "x": 302, "y": 313 },
+    { "name": "step2",      "x": 315, "y": 314 },
+    { "name": "step3",      "x": 327, "y": 311 },
+    { "name": "step4",      "x": 339, "y": 310 },
+    { "name": "step5",      "x": 352, "y": 309 },
+    { "name": "step6",      "x": 364, "y": 308 },
+    { "name": "step7",      "x": 376, "y": 307 },
+    { "name": "step8",      "x": 389, "y": 306 },
+    { "name": "motorcycle", "x": 331, "y": 363 },
+    { "name": "car",        "x": 343, "y": 366 },
+    { "name": "agm",        "x": 354, "y": 362 },
+    { "name": "recond",     "x": 366, "y": 360 }
+  ]
+}
