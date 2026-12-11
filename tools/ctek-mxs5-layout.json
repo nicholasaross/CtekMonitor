@@ -1,7 +1,7 @@
 {
   "description": "CTEK MXS 5.0 LED positions in the ESP32 camera's 640x480 snapshot, as mounted in the charger box (2026-12-11). Measured from lit LEDs: power, step1-step4, car, agm; step5, motorcycle and recond from their faint glow; step6-step8 extrapolated along the row and error estimated from the panel layout: confirm these when they light.",
   "radius": 3,
-  "minPeak": 220,
+  "minPeak": 235,
   "minAboveBackground": 80,
   "steps": ["Desulphation", "Soft start", "Bulk", "Absorption", "Analyse", "Recond", "Float", "Pulse"],
   "leds": [

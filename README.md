@@ -439,13 +439,16 @@ gives every light's state and peak brightness.
   1. It fetches a snapshot, retrying up to 6 times, and rejects frames that arrive short.
   2. It decodes the picture with .NET, so nothing needs installing.
   3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
-     within 3 pixels. A light counts as lit if that peak is at least 220, and at least 80
+     within 3 pixels. A light counts as lit if that peak is at least 235, and at least 80
      above the picture's median.
-- **Why 220:** lit lights saturate, reading 252–255. Unlit lights pick up glow from their
-  neighbours, 12 pixels away. The motorcycle light reads 180–182 next to the lit car light,
-  RECOND 125–152, and an unlit step light next to a lit one 106–114. Lights with no lit
-  neighbour read the background (12–28).
-- **Tested** on three pictures: before charging, step 3 and step 4. All decoded correctly.
+- **Why 235:** lit lights saturate, reading 252–255. Unlit lights pick up glow from their
+  neighbours, 12 pixels away, and the glow varies: the motorcycle light read 180–182 next to
+  the lit car light in one session's pictures and 198–200 later. RECOND read 125–154, and an
+  unlit step light next to a lit one 106–146. Lights with no lit neighbour read the background
+  (12–28). If an unlit light ever reads lit, raise `minPeak` towards 245.
+- **Tested** on three saved pictures (before charging, step 3 and step 4) and on the live
+  camera (3 snapshots, step 4, car + AGM, power on). All read correctly. Over the poor link,
+  the live reading took 153 s for its 3 snapshots.
 - **Positions:** measured for the lights that have been lit (power, steps 1–4, car, AGM). Step 5,
   motorcycle and RECOND come from their faint glow. Steps 6–8 are extrapolated along the row,
   and error from the panel's layout. Check those with `-Annotate` when they first light, and
