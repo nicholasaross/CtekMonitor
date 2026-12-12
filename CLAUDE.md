@@ -21,9 +21,9 @@ file is the current state, the next steps, and how we work.
 ## State on 2026-12-12 at ~16:30
 
 - **Git:**
-  - **Pushed:** main = origin/main = `6b83fd0`: the overnight WiFi results.
-  - **Not yet committed:** the three firmware fixes below, `tools/esp32-serial.py`, the README
-    and this file.
+  - **Pushed:** main = origin/main = `3866ccf`: the three firmware fixes below,
+    `tools/esp32-serial.py`, and docs.
+  - **Not yet committed:** this file's notes on the box and the status log.
 - **ESP32 firmware:** the **new firmware** runs on the device. It was flashed by USB at ~16:00
   on 12 Dec, then installed three times over WiFi, the last time with fix 3.
   - **What it adds:** on-device LED reader, `/status`, `/events`, `/history`, `/calibrate`
@@ -40,15 +40,19 @@ file is the current state, the next steps, and how we work.
     get `-2`, `-3` when taken. Tested: `up00000001-2.jpg` after a reset.
   - **microSD card:** at first none was found (`send_op_cond ... 0x107`). The user took it out,
     reformatted it FAT on the PC and put it back. Now it mounts (`960 MB card`), and `/log`,
-    `/snaps` and `/snaps/<name>` work.
-    - **Not yet seen:** `/statuslog`. Its first line comes after 10 minutes of uptime, and there
-      had been a restart every few minutes.
-  - **Where it is:** on this PC's USB (COM3), not yet back in the box.
-  - **On the bench** the reader shows made-up LEDs: under auto exposure the carpet peaks at
-    190–237, against the default threshold of 234. Discovery in the box fixes the exposure.
+    `/snaps` and `/snaps/<name>` work. So does `/statuslog`: its first line arrived at 600 s of
+    uptime (16:50:03).
+  - **Where it is:** back in the box since ~17:00 on 12 Dec, on WiFi (10 of 10 pings, 11 ms).
+  - **Not calibrated yet:** it still uses the built-in default layout.
+    - **The camera moved:** the default positions now miss every LED by ~15–25 px, so `/status`
+      reads nothing lit.
+    - **Lit at 17:00:** only power (green, ~229,349) and two mode LEDs (~327,338 and
+      ~337,338). The background was 12 under auto exposure.
+    - **Why so few:** the charger was on the bench, not connected to the car.
 - **Fitted on 12 Dec** (the user): the ferrites, and the ESP32 moved as far from the charger as
   the box allows.
-- **Charger:** charging the car, program car + AGM.
+- **Charger:** on the bench, not connected to the car, at 17:00 on 12 Dec. Before that it was
+  charging the car, program car + AGM.
   - **11 Dec:** step 3 (Bulk) at ~20:45, then step 4 (Absorption) from ~20:50.
   - **12 Dec:** step 5 (Analyse) at ~00:45 for ~3 min, then step 7 (Float) from 00:48. Still
     Float at 10:11, the last reading before the ESP32 came indoors.
@@ -107,11 +111,14 @@ file is the current state, the next steps, and how we work.
    1. **Done on 12 Dec:** flashed by USB, start-up log checked, bench tests and two OTA
       installs passed (see State).
    2. **Card done on 12 Dec:** the microSD card mounts after reseating (see State).
-   3. **Reinstall in the box:** the ferrites are already fitted. Then, **with the charger charging,
-      ideally in Float (step 7 lit)**, run
-      `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`, or press the page's
-      **Find the LEDs** button. Unplugging the ESP32 doesn't touch the charger's power, so it
-      should still be in Float.
+   3. **Calibrate once the charger is back on the car:** the ESP32 is in the box with the
+      ferrites fitted.
+      - **When:** with the charger charging, ideally in Float (step 7 lit). Until then only power
+        and the mode LEDs are lit, which isn't enough.
+      - **How:** run `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`, or press
+        the page's **Find the LEDs** button.
+      - **At the same time:** start the ferrite connection log (step 1), since the first ~2 hours
+        of the charge are the ones that count.
    4. **Check the result:**
       - The circles land on the lit LEDs.
       - Step 7 shows `"lit":true` in the reply. Whether it has a spot shows in `"spot"`.
@@ -127,8 +134,8 @@ file is the current state, the next steps, and how we work.
    - **`/events` over the lossy link:** keep-alives and reconnects. It streamed fine on the bench.
    - **Discovery:** its runtime on the ESP32 with lit LEDs (it yields every outer loop for the
      watchdog). A failed run on the bench took 82 ms.
-   - **The microSD card:** it mounts and writes on the bench. Still to see: `/statuslog`, and
-     long-term use (~40 KB per picture, one per change).
+   - **The microSD card:** it mounts and writes, and `/statuslog` works. Still to see: long-term
+     use (~40 KB per picture, one per change).
    - **OTA over the lossy link:** it worked three times on the bench at −43 dBm (15–32 s). In the box during
      heavy charging, a transfer can stall: the ESP32 gives up after 30 s with no data and
      restarts on the old firmware.
