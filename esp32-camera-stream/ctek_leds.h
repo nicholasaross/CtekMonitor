@@ -29,7 +29,7 @@ struct Yuv422 {
 };
 
 struct Layout {
-  uint32_t version = 2;
+  uint32_t version = 3;       // 3 added dimThreshold, in what was padding; 2 still loads
   float x[kLeds] = {}, y[kLeds] = {};  // zero until set, so a failed discovery reports valid JSON
   float pitch = 12.4f;        // LED spacing in pixels
   uint8_t threshold = 235;    // peak luma for "lit"
@@ -39,7 +39,12 @@ struct Layout {
   uint32_t calibratedAt = 0;  // unix time of the discovery, 0 if unknown
   uint16_t exposure = 0;      // fixed GC0308 exposure in lines (registers 0x03/0x04); 0 = auto exposure
   uint8_t gain = 0x14;        // global gain (register 0x50) used with the fixed exposure
+  uint8_t dimThreshold = 0;   // for steps 7 and 8, the dimmer yellow-green lights; 0 = threshold.
+                              // Set by brightness tuning, from step 7's own lit level
+  int thresholdFor(int led) const;
 };
+// Stored in flash as raw bytes: the size must not change, or saved layouts stop loading.
+static_assert(sizeof(Layout) == 136, "Layout's size changed: saved layouts would no longer load");
 Layout defaultLayout();       // positions found on 2026-12-11, before the camera was moved
 
 uint8_t medianLuma(const Yuv422 &f);

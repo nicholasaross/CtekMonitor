@@ -1,7 +1,8 @@
 {
-  "description": "CTEK MXS 5.0 LED positions in the ESP32 camera's snapshot, copied from the ESP32's own layout, found in Float on 2026-12-12 at 20:46 from 10 lit LEDs (fit error 1.2 px). Brightness tuning set a fixed exposure of 128 lines (gain 20), so snapshots no longer saturate the LEDs: minPeak is the ESP32's threshold, 174, not one found by -Discover, which expects auto exposure. At that exposure step 7 read 192-241 and the brightest unlit LED (motorcycle) up to 134 over a minute.",
+  "description": "CTEK MXS 5.0 LED positions in the ESP32 camera's snapshot, copied from the ESP32's own layout, found in Float on 2026-12-12 at 21:59 from 10 lit LEDs (fit error 1.2 px). Brightness tuning set a fixed exposure of 128 lines (gain 20), so snapshots no longer saturate the LEDs: minPeak is the ESP32's threshold, 174, and minPeakDim its own threshold for steps 7 and 8, 168, not ones found by -Discover, which expects auto exposure. Over 30 frames at that exposure step 7 read at least 203 and unlit LEDs at most 133.",
   "radius": 3,
   "minPeak": 174,
+  "minPeakDim": 168,
   "minAboveBackground": 80,
   "steps": ["Desulphation", "Soft start", "Bulk", "Absorption", "Analyse", "Recond", "Float", "Pulse"],
   "leds": [

@@ -24,19 +24,22 @@ file is the current state, the next steps, and how we work.
   - **Shared with RailInfo:** `boards.py` and `lib/` are RailInfo's `clients/cyd` files,
     unchanged, so both clients live on the board. Ours are prefixed `ctek_`, plus `/ctek/`.
 
-## State on 2026-12-12 at ~19:40
+## State on 2026-12-12 at ~22:10
 
 - **Git:**
-  - **Pushed:** main = origin/main = `4ad689f`: the CYD display with stage times, on top of
-    fixes 1–4 below, the new PC layout, the event logger's watchdog, and docs.
+  - **Pushed:** main = origin/main = `cfd8c0c`: fixes 1–5 below, the CYD display with stage
+    times, the PC layout copied from the ESP32, the ferrite log results, and docs.
   - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
     then main was force-pushed.
     - **Hashes:** all but the first two commits changed, so hashes quoted from before then no
       longer exist. For example, `9ab9d80` is now `5a28e5e`.
     - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
       origin/main.
-  - **Not yet committed:** fix 5 (brightness tuning), the PC layout copied from the ESP32, the
-    README and this file.
+  - **Not yet committed:**
+    - **Next steps 9 and 10:** the steps 7–8 threshold, the picture limit, the charges page and
+      `/charges.json` (`ctek_charges.cpp`/`.h`), in the firmware and `tools/ctek-leds.ps1`.
+    - **Also:** the new PC layout, `tools/test-charges.js`, `tools/charges-host-test.cpp`, the
+      README and this file.
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Stage times** (the user's layout):
@@ -131,6 +134,30 @@ file is the current state, the next steps, and how we work.
       brightest unlit LED (motorcycle) up to 134. No spurious change logged by 20:48.
     - **The tightest margin:** step 7's 18 points. The 8 frames saw 212 at worst, but a minute
       of sampling saw 192.
+  - **Next steps 9 and 10, installed over WiFi at ~21:57 (72 s):**
+    - **Steps 7 and 8 get their own threshold** (`dimThreshold`, in `/status`, `/layout` and
+      `/calibrate` as `dim_threshold`). It's set halfway between step 7's dimmest reading and
+      the brightest unlit glow, over 30 frames at the chosen exposure.
+      - **Stored where the layout had a padding byte:** the size is unchanged (a
+        `static_assert` keeps it at 136 bytes), so version 2 layouts still load, with it off.
+    - **Pictures to the card:** at once for a change of step, power, error or program; at most
+      one a minute otherwise.
+    - **`/charges`:** a page of every charge in the card's log, with stages, lengths and typical
+      lengths. `node tools/test-charges.js [log]` tests its splitting code.
+  - **`/charges.json`, installed over WiFi at ~22:15 (57 s):** the same splitting in C++ on the
+    ESP32 (`ctek_charges.cpp`), summed up for the CYD.
+    - **What it gives:** each step's lengths (newest 10, as `[start, seconds, program]`) and the
+      current charge's stages.
+    - **On the live log:** 520 bytes in 0.35 s for 572 lines, agreeing with the page's code.
+    - **Tested on this PC:** `node tools/test-charges.js --cpp [log]` builds it with MSVC (VS
+      2022 Build Tools) and checks it against the page's code, summer time included.
+  - **21:59:12, saved in Float:** exposure 128, threshold 174, steps 7–8 threshold **168**.
+    - **The longer look:** over 30 frames, step 7 read at least 203 and unlit glow at most 133.
+    - **Then 80 readings:** one reading only (Float). Step 7 read 200–238 against 168, so at
+      least 32 points clear. The motorcycle glow read up to 138 against 174.
+    - **The PC layout:** copied again, with `minPeakDim` 168. The PC reader reads step 7 Float.
+    - **The page, in a browser:** this charge reads by 17:26, Bulk ≥ 6 min, Absorption 2 h 22 min,
+      Analyse 3 min, Float ongoing.
 - **Changed on 12 Dec** (the user):
   - **Ferrites:** fitted.
   - **The ESP32:** moved as far from the charger as the box allows.
@@ -221,15 +248,15 @@ file is the current state, the next steps, and how we work.
    - **Projected, not seen lit:** step 8 (Pulse) and the error light.
    - **How:** `pwsh tools/ctek-leds.ps1 -Image <snap> -Discover -Annotate check.png`.
 3. **Watch the thresholds at the fixed exposure** (128 lines since 20:46 on 12 Dec):
-   - **Both readers use 174:** the ESP32's threshold. `tools/ctek-mxs5-layout.json` is a copy
-     of the ESP32's layout.
+   - **Both readers use 174, and 168 for steps 7 and 8:** the ESP32's thresholds.
+     `tools/ctek-mxs5-layout.json` is a copy of the ESP32's layout (`minPeakDim` for steps 7–8).
    - **Why a copy:** the snapshots now come at the fixed exposure, where LEDs don't saturate.
      PC discovery expects auto exposure, and on one of these snapshots it picked 215, only 5
-     below step 7.
-   - **The margins:** step 7, the dimmest lit LED, read 192–241. The motorcycle glow, the
-     brightest unlit, read up to 134, and crept up over a night before the move.
+     below step 7. At a fixed exposure it now refuses to save ("power LED not found").
+   - **The margins:** step 7, the dimmest lit LED, read 192–241 against 168. The motorcycle glow,
+     the brightest unlit, read up to 138 against 174, and crept up over a night before the move.
    - **If spurious changes appear in `logs/ctek-events.log`:** run Find the LEDs again in Float.
-     If that doesn't help, take more frames per trial or lower the 60% threshold point.
+     If that doesn't help, take more frames for the longer look.
    - **Don't re-run `-Discover -SaveLayout` on the PC:** it would replace the copy with a
      threshold meant for auto exposure.
 4. **Finish installing the new firmware:**
@@ -298,7 +325,45 @@ file is the current state, the next steps, and how we work.
      - **To learn:** when step 5 lights, the CYD should print `learned: step 4 took N min`,
        and again for step 5 when step 7 lights.
      - **To check:** that `/ctek/learned.json` holds them.
+     - **Checked at 21:37 on 12 Dec:** it holds step 4, 8,539 s (2 h 22 min 19 s from
+       17:32:47), and step 5, 178 s (from 19:55:06). Both match the event log to the second.
      - **Not learned yet:** Float and Pulse durations; only a Float that ends shows one.
+   - **The median with two figures:** `typical()` takes the upper one, so Absorption still
+     estimates 235 min (the seed) against tonight's 142.
+     - **An option:** average the two middle values when the count is even, so one learned
+       charge counts at once.
+     - **Otherwise:** a third charge gives a true median.
+8. **Alerts to the user's phone,** the most valuable next feature. Everything is read and
+   logged, but nobody is told.
+   - **When:**
+     - The error light comes on.
+     - The power light goes off (mains lost).
+     - The charge reaches Float.
+     - Pulse starts.
+     - The ESP32 stops answering. That one needs a watcher elsewhere, such as the CYD.
+   - **Where:** on the ESP32, so nothing depends on the PC being on. It would send a short HTTP
+     message on a change of reading.
+   - **Needs the user's choice:** which service: ntfy, Pushover, or Home Assistant if they
+     use it. Any service key goes in `secrets.h`.
+9. **Make the reader harder to fool:** done on 12 Dec (see State). Steps 7 and 8 have their own
+   threshold, and pictures to the card are limited.
+   - **Still to watch:** step 8 (Pulse) uses step 7's threshold. It's a green step light too,
+     but it has never been seen lit.
+10. **A history of each charge:** the page (`/charges`) and the CYD's summary (`/charges.json`)
+    are done on 12 Dec (see State).
+    - **Still to do, in the CYD's code** (the CYD session's): use `/charges.json`. Today the CYD
+      learns only from what it sees live, or from `/history`, which the ESP32 clears at each
+      restart.
+      - **Lengths:** at start-up, and at each new stage, add `lengths[step]` to `Durations`.
+        Each entry is `[start, seconds, program]`; skip any start already learned, as
+        `Durations.add` does. The rules match the CYD's own, except that the program must match
+        only at the stage's end.
+      - **Stage times:** when `/history` lacks the charge's start, after an ESP32 restart, take
+        them from `current.stages`, each with `time` and `exact`.
+      - **Size:** ~0.5 KB now. At most 10 lengths per step keep it under ~6 KB, fine for the
+        CYD's ~54 KB of free heap.
+    - **The PC event logger is now optional:** the card keeps the record, and `/charges` shows
+      it.
 
 ## How we work
 

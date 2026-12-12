@@ -450,10 +450,13 @@ function Read-Leds($bitmaps) {
     $leds = [ordered]@{}
     foreach ($led in $layoutData.leds) {
         $on = 0; $peaks = @(); $colour = $null
+        # Steps 7 and 8, the dimmer yellow-green lights, can have their own threshold (the ESP32's
+        # dim_threshold, copied into the layout as minPeakDim).
+        $minPeak = if (($led.name -in @('step7', 'step8')) -and $layoutData.minPeakDim) { $layoutData.minPeakDim } else { $layoutData.minPeak }
         foreach ($v in $visions) {
             $m = $v.Measure([int]$led.x, [int]$led.y, [int]$layoutData.radius)
             $peaks += [Math]::Round($m[0])
-            $lit = $m[0] -ge [Math]::Max($layoutData.minPeak, $v.Background + $layoutData.minAboveBackground)
+            $lit = $m[0] -ge [Math]::Max($minPeak, $v.Background + $layoutData.minAboveBackground)
             if ($lit) { $on++; if ($m[1] -ge 0) { $colour = '{0:N0},{1:N0},{2:N0}' -f $m[1], $m[2], $m[3] } }
         }
         $state = if ($on -eq 0) { 'off' } elseif ($on -eq $visions.Count) { 'on' } else { 'blinking' }
@@ -530,6 +533,7 @@ if ($Discover) {
     if ($r.Matched -ge 3) {   # use the found positions for -Annotate; write them only with -SaveLayout
         $layoutData.radius = $r.Radius
         $layoutData.minPeak = $r.Threshold
+        $layoutData.PSObject.Properties.Remove('minPeakDim')   # it belonged to the ESP32's tuned exposure
         $layoutData.description = "CTEK MXS 5.0 LED positions in the ESP32 camera's snapshot, found by ctek-leds.ps1 -Discover on $(Get-Date -Format 'yyyy-MM-dd HH:mm') from $($r.Matched) lit LEDs (fit error $([Math]::Round($r.Rms, 1)) px)."
         for ($m = 0; $m -lt 14; $m++) {
             $led = $layoutData.leds | Where-Object name -eq ([CtekLedDiscovery]::Names[$m])

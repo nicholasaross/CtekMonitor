@@ -261,6 +261,8 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/status | The current reading as JSON: step, stage, program, power, error, every LED's state and brightness, WiFi signal |
 | http://ctek-esp32:8000/events | Live readings ([Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events)): the current one on connecting, then one per change, with a keep-alive every 15 s |
 | http://ctek-esp32:8000/history | The last 100 changes, oldest first, as JSON |
+| http://ctek-esp32:8000/charges | Every charge in the card's log: its stages, when each began and how long it lasted, and each stage's typical length |
+| http://ctek-esp32:8000/charges.json | The same, summed up for the CYD display: each step's lengths (the newest 10) and the current charge's stages |
 | http://ctek-esp32:8000/layout | Where each LED is in the picture, the threshold, and when it was found |
 | http://ctek-esp32:8000/calibrate | GET: find the LEDs in a fresh frame and show the result. POST: also save and use it |
 | http://ctek-esp32:8000/update?key=… | POST a firmware `.bin` to install it over WiFi (`tools/esp32-ota.ps1`) |
@@ -323,15 +325,19 @@ on 2026-12-12 (by USB, then twice over WiFi).
   - **What happened when it did:** every transfer stalled. Only 37 KB or 129 KB of 1.3 MB
     arrived before 30 s with no data, though 1400-byte pings got through with no loss.
 - **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
-  that moment in `/ctek/snaps/`.
+  that moment in `/ctek/snaps/`. Every 10 minutes a status line goes to `/ctek/status.jsonl`.
+  So nothing is lost while WiFi is down, and the record outlives restarts (the in-memory
+  `/history` keeps only the last 100). Pictures are ~6–40 KB, and the card holds tens of
+  thousands. Without a readable card the firmware carries on without it.
+  - **Which changes get a picture:** a change of step, power, error light or program gets one at
+    once. Any other change, such as a light flickering between lit and blinking, gets at most one
+    a minute. Every change is still logged. On 2026-12-12 a flickering step 7 saved 557 pictures
+    in 44 minutes before this limit.
   - **Picture names:** date and time, or `up<seconds since start>` until the clock is set.
   - **When the name is taken:** `-2`, `-3` and so on are added. That happens with two changes in
     one second, or with the `up` names after a reset that clears the clock.
   - **Clock after a reset:** a reset by the EN pin or USB clears it; a software restart, such as
-    after an update, keeps it. Every 10 minutes a status line goes to
-  `/ctek/status.jsonl`. So nothing is lost while WiFi is down, and the record outlives restarts
-  (the in-memory `/history` keeps only the last 100). Pictures are ~15–30 KB, and the card holds
-  tens of thousands. Without a readable card the firmware carries on without it.
+    after an update, keeps it.
 - **Clock:** set from `pool.ntp.org` once WiFi is up, in UK time, for the timestamps in the
   readings. Until then readings carry only the uptime.
 - **It recovers by restarting:** if WiFi stays down for 2 minutes, or 20 captures in a row fail.
@@ -530,10 +536,12 @@ gives every light's state and peak brightness.
   3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
      within 3 pixels. A light counts as lit if that peak is at least `minPeak`, and at least 80
      above the picture's median.
-- **Now 174, copied from the ESP32** at 20:46 on 12 Dec, along with its positions.
+- **Now 174, and 168 for steps 7 and 8, copied from the ESP32** at 21:59 on 12 Dec, along with
+  its positions. The layout's `minPeakDim` holds the steps 7–8 threshold, from the ESP32's
+  `dim_threshold`. The PC's own `-Discover` drops it when saving.
   - **Why copied:** brightness tuning set the ESP32 to a fixed exposure of 128 lines, so
     snapshots no longer saturate the LEDs. At that exposure, step 7 reads 192–241 and the
-    brightest unlit light up to 134.
+    brightest unlit light up to 138.
   - **Don't use `-Discover -SaveLayout` at a fixed exposure:** discovery expects auto exposure.
     On such a snapshot it picked 215, only 5 below step 7.
 - **From 17:29 to 20:46 on 12 Dec, 236:** set by `-Discover -SaveLayout` in Bulk, under auto
@@ -631,9 +639,22 @@ from whichever LEDs are lit. It's in the ESP32 firmware (`/calibrate`, `cal`) an
         minute, with no spurious changes. It takes ~13 s.
    2. **Choose:** keep the exposure that separates them best, if it beats auto exposure by at
       least 10 and lit LEDs still read 150 or more. Otherwise stay on auto exposure.
-   3. **Set the threshold:** 60% of the way from unlit to lit at that exposure.
-   4. **Report:** `/calibrate`'s reply gives the outcome (`brightness_tuning`) and lists every
-      exposure tried. With a fixed exposure the pictures show little but the LEDs, which is all
+   3. **Set the threshold:** 60% of the way from unlit to lit at that exposure. With step 7
+      lit, that's set by step 7, the dimmest LED. It's conservative for the error light, never
+      yet seen lit.
+   4. **Give steps 7 and 8 their own threshold** (`dim_threshold`, the dimmer yellow-green
+      lights):
+      - **How:** a longer look at the chosen exposure, 30 frames (~3 s), then halfway between
+        step 7's dimmest reading and the brightest unlit glow. It's kept only if it's below the
+        main threshold.
+      - **Why:** 8 frames saw step 7 at 212 at worst, but a minute of readings saw 192, only 18
+        above the main threshold of 174.
+      - **On 2026-12-12 at 21:59:** step 7 read at least 203 and the unlit glow at most 133 over
+        30 frames, giving 168.
+      - **Over the next 80 readings:** step 7 read 200–238 and the glow at most 138. There
+        were no spurious changes, and tuning took ~16 s.
+   5. **Report:** `/calibrate`'s reply gives the outcome (`brightness_tuning`, `dim_threshold`,
+      `step7_min`, `confirm_unlit_max`) and lists every exposure tried. With a fixed exposure the pictures show little but the LEDs, which is all
       the overlay needs.
 
    Discovery itself always runs under auto exposure, so the lit LEDs saturate as step 1
@@ -715,6 +736,35 @@ highest step light that isn't off.
   - **Updates:** the reading updates live from `/events`, and the picture every minute or on
     request.
   - **Find the LEDs:** a button that runs discovery and saves it.
+- **The charges page** at http://ctek-esp32:8000/charges: every charge in the card's log, newest
+  first, with a coloured timeline and a table of stages. Below that is each stage's typical
+  length. The browser does the work, from the whole of `/log`.
+  - **A charge:** a run of readings with a step lit and the power light on. It ends when
+    neither holds, or when the step drops, which starts a new charge. Readings of a bench, with
+    the power light off, don't count.
+  - **Exact or not:** a start is exact only if the change itself was seen.
+    - **"by":** marks a stage already under way when first seen. Its length is a minimum (≥).
+    - **"≤":** marks a change first seen after a restart, which could have happened earlier.
+  - **Ignored:** a step lit for under 15 s just before the next one isn't a stage. Steps light
+    cumulatively, so step 6 can light a moment before step 7.
+  - **Typical length:** the median of stages seen to begin and end, and ended by the next stage,
+    not by unplugging. With an even count, it's the average of the two middle values.
+  - **Tested** against the card's real log and made-up logs covering restarts, unplugging, a
+    step drop and bench readings. The splitting code sits between `//<charges-js>` markers in
+    the firmware, so it can be tested with Node.
+- **`/charges.json`:** the same splitting, done on the ESP32 (`ctek_charges.cpp`), for the CYD
+  display, which has too little memory to read the whole log.
+  - **What it gives:**
+    - `lengths`: for each step, the newest 10 lengths that count as "typical", each as
+      `[start time, seconds, program]`.
+    - `current`: the charge still going, with each stage's start and whether it's exact.
+    - `lines` and `charges`.
+  - **On 2026-12-12:** 520 bytes in 0.35 s for 572 lines, against 115 KB for `/log`.
+  - **Tested:** `node tools/test-charges.js --cpp [log]` builds `ctek_charges.cpp` on this PC
+    with MSVC (via `tools/charges-host-test.cpp`), and checks it agrees with the page's code.
+    - **The cases:** the made-up logs, a real log, and a summer-time log (+01:00) of 12
+      charges, which also checks the limit of 10.
+    - **Live:** `/charges.json` also agreed with the page's code on the live log.
 - **PC tools:**
   - **`tools/ctek-events.ps1 -Log logs/ctek-events.log`:** follows `/events` and logs each
     change, catching up from `/history` after a dropout.

@@ -6,6 +6,8 @@
     http://ctek-esp32:8000/status        the current reading as JSON (step, program, power, error)
     http://ctek-esp32:8000/events        live readings: Server-Sent Events, one per change
     http://ctek-esp32:8000/history       the last 100 changes as JSON
+    http://ctek-esp32:8000/charges       every charge in the card's log, its stages and their lengths
+    http://ctek-esp32:8000/charges.json  the same, summed up: each step's lengths and the current charge
     http://ctek-esp32:8000/layout        where each LED is in the picture, as JSON
     http://ctek-esp32:8000/calibrate     GET: find the LEDs and show the result; POST: and save it
     http://ctek-esp32:8000/update?key=K  POST a firmware .bin to install it (key in secrets.h)
@@ -45,6 +47,7 @@
 #include <memory>
 #include <mutex>
 
+#include "ctek_charges.h"
 #include "ctek_leds.h"
 
 #if __has_include("secrets.h")
@@ -426,10 +429,11 @@ static int readingJson(char *out, size_t n, bool full) {
     for (int i = 0; i < ctek::kLeds && len < (int)n; i++) len += snprintf(out + len, n - len, "%s%d", i ? "," : "", r.peaks[i]);
     if (len < (int)n)
       len += snprintf(out + len, n - len,
-                      "],\"background\":%u,\"threshold\":%u,\"exposure\":%u,\"layout\":\"%s\",\"calibrated\":\"%s\","
-                      "\"rssi\":%d,\"free_ram_kb\":%u,\"viewers\":%d,\"event_clients\":%d,\"sd\":%s,\"sd_used_mb\":%u,"
-                      "\"sd_size_mb\":%u",
-                      r.background, l.threshold, l.exposure, l.matched ? "discovered" : "default", cal, WiFi.RSSI(),
+                      "],\"background\":%u,\"threshold\":%u,\"dim_threshold\":%u,\"exposure\":%u,\"layout\":\"%s\","
+                      "\"calibrated\":\"%s\",\"rssi\":%d,\"free_ram_kb\":%u,\"viewers\":%d,\"event_clients\":%d,"
+                      "\"sd\":%s,\"sd_used_mb\":%u,\"sd_size_mb\":%u",
+                      r.background, l.threshold, l.dimThreshold, l.exposure, l.matched ? "discovered" : "default", cal,
+                      WiFi.RSSI(),
                       (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), streamClients.load(),
                       eventClients.load(), sdOk ? "true" : "false", (unsigned)sdUsedMb.load(),
                       (unsigned)sdSizeMb.load());
@@ -509,8 +513,32 @@ static void recordChange(char *out, size_t n) {
       stateName(r.leds[ctek::kPower]), stateName(r.leds[ctek::kError]), codes);
 }
 
-// Called by the capture task for every raw frame. Returns true if the reading changed.
-static bool sampleLeds(const camera_fb_t *fb) {
+// Pictures to the card: one at once for a change of step, power, error light or program, but at
+// most one a minute for other changes, such as a light flickering between lit and blinking. On
+// 2026-12-12 a flickering step 7 saved 557 pictures in 44 minutes. Every change is still logged.
+static const uint32_t PICTURE_MIN_GAP_MS = 60000;
+static char lastPictureKey[ctek::kLeds + 4] = "";
+static uint32_t lastPictureMs = 0;
+
+static bool pictureWanted(const ctek::Reading &r) {   // ledMutex held
+  char key[ctek::kLeds + 4];
+  r.ledCodes(key);
+  for (int i = 0; i < ctek::kLeds; i++) {
+    if (key[i] == 'b') key[i] = '1';                    // lit or blinking: not a new picture
+    if (i >= ctek::kStep1 && i <= ctek::kStep8) key[i] = '-';   // the step number stands for them
+  }
+  snprintf(key + ctek::kLeds, 4, "%d", r.step);
+  const uint32_t now = millis();
+  if (strcmp(key, lastPictureKey) == 0 && lastPictureMs && now - lastPictureMs < PICTURE_MIN_GAP_MS) return false;
+  strlcpy(lastPictureKey, key, sizeof lastPictureKey);
+  lastPictureMs = now;
+  return true;
+}
+
+// Called by the capture task for every raw frame. Returns true if the reading changed; picture
+// says whether to save a picture of it to the card.
+static bool sampleLeds(const camera_fb_t *fb, bool &picture) {
+  picture = false;
   if (rawRequested.load() && rawCopy) {   // a copy for discovery
     memcpy(rawCopy, fb->buf, std::min(fb->len, (size_t)frameWidth * frameHeight * 2));
     rawRequested = false;
@@ -523,7 +551,10 @@ static bool sampleLeds(const camera_fb_t *fb) {
   {
     std::lock_guard<std::mutex> lock(ledMutex);
     changed = ledReader.sample(f) && ledReader.reading().valid;
-    if (changed) recordChange(json, sizeof json);
+    if (changed) {
+      recordChange(json, sizeof json);
+      picture = sdOk && pictureWanted(ledReader.reading());
+    }
   }
   statLedSamples++;
   if (changed) {
@@ -543,8 +574,12 @@ static bool loadLayout(ctek::Layout &l) {
   if (!prefs.begin("ctek", true)) return false;   // namespace not created yet
   ctek::Layout tmp;
   bool ok = prefs.getBytesLength("layout") == sizeof tmp && prefs.getBytes("layout", &tmp, sizeof tmp) == sizeof tmp &&
-            tmp.version == 2;
+            (tmp.version == 2 || tmp.version == 3);
   prefs.end();
+  if (ok && tmp.version == 2) {   // dimThreshold was a padding byte then: whatever it held means nothing
+    tmp.dimThreshold = 0;
+    tmp.version = 3;
+  }
   if (ok) l = tmp;
   return ok;
 }
@@ -607,7 +642,14 @@ static void litUnlitPeaks(const ctek::Discovery &d, int &litMin, int &unlitMax) 
 // is judged on several frames, by the dimmest lit and brightest unlit reading among them. Judged on
 // one frame on 2026-12-12, 64 lines was chosen, and step 7 then read 114-204 against a threshold of
 // 137, flipping between lit and blinking every few seconds.
+//
+// Steps 7 and 8 get their own threshold (dimThreshold), set from a longer look at the chosen
+// exposure: halfway between step 7's dimmest reading and the brightest unlit glow. The others keep
+// the threshold set from the dimmest lit LED, which is conservative for the error light, never yet
+// seen lit. On 2026-12-12, 8 frames saw step 7 at 212 at worst, but a minute of readings saw 192,
+// 18 above that threshold.
 static const int kTrialFrames = 8;
+static const int kConfirmFrames = 30;   // ~3 s at the chosen exposure, for steps 7 and 8's threshold
 struct ExposureTrial {
   uint16_t exposure;
   int litMin, unlitMax;
@@ -615,9 +657,19 @@ struct ExposureTrial {
 static ExposureTrial exposureTrials[9];
 static int exposureTrialCount = 0;
 static const char *tuningResult = "";
+static int confirmStep7Min = -1, confirmUnlitMax = -1;   // from the longer look; -1 if none
+
+// Peak brightness at one LED's discovered position in rawCopy.
+static int ledPeak(const ctek::Discovery &d, int i) {
+  const int x = lroundf(d.layout.x[i]), y = lroundf(d.layout.y[i]);
+  if (x < 0 || y < 0 || x >= frameWidth || y >= frameHeight) return 0;
+  return ctek::peakAt({rawCopy, frameWidth, frameHeight}, x, y, d.layout.radius);
+}
 
 static void tuneExposure(ctek::Discovery &d) {
   exposureTrialCount = 0;
+  confirmStep7Min = confirmUnlitMax = -1;
+  d.layout.dimThreshold = 0;
   int aeLit, aeUnlit;
   litUnlitPeaks(d, aeLit, aeUnlit);                       // rawCopy is still the auto-exposure frame
   exposureTrials[exposureTrialCount++] = {0, aeLit, aeUnlit};
@@ -659,9 +711,29 @@ static void tuneExposure(ctek::Discovery &d) {
   d.layout.gain = 0x14;
   d.layout.exposure = bestExposure;
   if (bestExposure) d.layout.threshold = std::min(250, (int)lroundf(bestUnlit + 0.6f * (bestLit - bestUnlit)));
+  if (bestExposure) {   // the longer look, for steps 7 and 8
+    trial.exposure = bestExposure;
+    applyExposure(trial);
+    delay(350);
+    int step7 = 999, unlit = 0, frames = 0;
+    for (; frames < kConfirmFrames && grabRawFrame(); frames++) {
+      int l, u;
+      litUnlitPeaks(d, l, u);
+      unlit = std::max(unlit, u);
+      step7 = std::min(step7, ledPeak(d, ctek::kStep7));
+    }
+    if (frames == kConfirmFrames) {
+      confirmStep7Min = step7;
+      confirmUnlitMax = unlit;
+      const int dim = (int)lroundf(unlit + 0.5f * (step7 - unlit));
+      if (step7 >= unlit + 20 && dim < d.layout.threshold) d.layout.dimThreshold = dim;
+    }
+  }
   tuningResult = bestExposure ? "fixed exposure chosen" : "auto exposure kept";
-  LOG("Brightness tuning: %s (lit LEDs >= %d, unlit <= %d, threshold %u)", tuningResult, bestLit, bestUnlit,
-      d.layout.threshold);
+  LOG("Brightness tuning: %s (lit LEDs >= %d, unlit <= %d, threshold %u; over %d frames step 7 >= %d, unlit <= %d, "
+      "steps 7-8 threshold %u)",
+      tuningResult, bestLit, bestUnlit, d.layout.threshold, kConfirmFrames, confirmStep7Min, confirmUnlitMax,
+      d.layout.dimThreshold);
 }
 
 // Finds the LEDs in a fresh raw frame (under auto exposure), then tunes the brightness. Saves and
@@ -742,12 +814,12 @@ static void captureTask(void *) {
     }
     failures = 0;
 
-    bool changed = false;
+    bool changed = false, picture = false;
     if (encodeOnEsp32) {
       if (lumaRequested.exchange(false)) measureLuma(fb);
-      changed = sampleLeds(fb);
+      changed = sampleLeds(fb, picture);
     }
-    const bool snapToCard = changed && sdOk;   // keep a picture of every change
+    const bool snapToCard = changed && picture;   // a picture of the change (see pictureWanted)
     const bool wanted = snapToCard || streamClients.load() > 0 || (int32_t)(jpegWantedUntil.load() - millis()) > 0;
     if (!wanted && encodeOnEsp32) {
       esp_camera_fb_return(fb);
@@ -949,7 +1021,8 @@ a{color:#8ab4f8}
 <div id="sub"></div>
 <div id="wrap"><img id="img" alt="The charger"><svg id="ov" viewBox="0 0 640 480"></svg></div>
 <p><button id="pic">New picture</button><label><input type="checkbox" id="auto" checked> new picture every minute</label></p>
-<p><button id="cal">Find the LEDs</button> <a href="live">Live video</a> &middot; <a href="history">History</a> &middot;
+<p><button id="cal">Find the LEDs</button> <a href="live">Live video</a> &middot; <a href="charges">Charges</a> &middot;
+<a href="history">History</a> &middot;
 <a href="log">Card log</a> &middot; <a href="snaps">Card pictures</a> &middot; <a href="status">Status</a></p>
 <p id="msg"></p>
 <p id="meta"></p>
@@ -1002,12 +1075,142 @@ $('cal').onclick=async()=>{
     const r=await (await fetch('calibrate',{method:'POST'})).json();
     $('msg').textContent=r.saved?'Found and saved: '+r.matched+' lit LEDs, fit error '+r.rms.toFixed(1)+' px, spacing '+r.pitch.toFixed(1)+
                                  ' px; '+(r.exposure?'fixed exposure '+r.exposure:'auto exposure')+', threshold '+r.threshold+
+                                 (r.dim_threshold?' (steps 7 and 8: '+r.dim_threshold+')':'')+
                                  '. Brightness tuning: '+r.brightness_tuning+'.'
                                 :'Not saved: '+r.message;
     await layout();pic();
   }catch(e){$('msg').textContent='Failed: '+e;}
 };
 layout().then(()=>{pic();events();});
+</script></body></html>
+)HTML";
+
+// The charges page: every charge in the card's log (/log), its stages and how long each took,
+// and the typical length of each stage. The browser does the work, from the whole log.
+static const char CHARGES_PAGE[] = R"HTML(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CTEK charges</title>
+<style>
+body{margin:0;background:#111;color:#ddd;font-family:system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:10px}
+h1{font-size:1.5rem;margin:.3em 0}
+h2{font-size:1.1rem;margin:1.2em 0 .4em}
+a{color:#8ab4f8}
+.note{color:#999;font-size:.9em}
+.bar{display:flex;height:22px;border-radius:3px;overflow:hidden;background:#222;margin:.3em 0}
+.bar div{min-width:2px;border-right:1px solid #111}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{text-align:left;padding:.2em .6em .2em 0;border-bottom:1px solid #2a2a2a}
+th{color:#999;font-weight:normal}
+.sw{display:inline-block;width:.8em;height:.8em;border-radius:2px;margin-right:.4em;vertical-align:-1px}
+</style></head><body><main>
+<h1>Charges</h1>
+<p class="note" id="sum">Reading the card&rsquo;s log&hellip;</p>
+<div id="charges"></div>
+<h2>Typical stage lengths</h2>
+<p class="note">Medians of the stages seen from start to end. &ldquo;by&rdquo; marks a stage already under way when first
+seen, so its length is a minimum (&ge;); a change first seen after a restart could have happened earlier (&le;).</p>
+<div id="typical"></div>
+<p><a href="/">Charger</a> &middot; <a href="log">Card log</a></p>
+</main><script>
+//<charges-js>
+// Splits the card's log into charges. A charge is a run of readings with a step lit and the power
+// light on; it ends at a reading with neither, or when the step drops (a new charge). A stage's
+// start is exact only when its change was seen: the first stage of a charge only if it's step 1 or
+// 2 just after a reading with nothing lit or a higher step, and no change first seen after the ESP32
+// restarted.
+function splitCharges(lines){
+  const charges=[];let cur=null,prev=null,boot=0,lastTimed=null;
+  for(const r of lines){
+    if(prev&&r.uptime<prev.uptime)boot++;           // the ESP32 restarted
+    prev=r;
+    if(!r.valid||!r.time)continue;                  // no clock yet: it can't be placed
+    const t=Date.parse(r.time),on=r.step>=1&&r.power!=='off';
+    let dropped=false;
+    if(cur&&(!on||r.step<cur.step)){
+      dropped=on;
+      cur.end=t;cur.endExact=cur.boot===boot;
+      cur.endReason=!on?(r.power==='off'?'power light off':'no step lit'):'a new charge began';
+      charges.push(cur);cur=null;
+    }
+    if(on){
+      if(!cur){
+        const seen=!!lastTimed&&lastTimed.boot===boot&&(!lastTimed.on||dropped);
+        cur={mode:r.mode,boot,step:r.step,end:null,endExact:false,endReason:'',
+             stages:[{step:r.step,stage:r.stage,start:t,exact:seen&&r.step<=2}]};
+      }else if(r.step>cur.step){
+        cur.stages.push({step:r.step,stage:r.stage,start:t,exact:cur.boot===boot});
+        cur.step=r.step;
+      }
+      cur.boot=boot;cur.mode=r.mode;cur.last=t;
+    }
+    lastTimed={boot,on};
+  }
+  if(cur)charges.push(cur);
+  for(const c of charges){
+    // Steps light cumulatively, so one can light a moment before the next: not a stage of its own.
+    c.stages=c.stages.filter((s,i,a)=>!(i+1<a.length&&a[i+1].start-s.start<15000));
+    c.stages.forEach((s,i,a)=>{
+      const next=a[i+1],end=next?next.start:c.end;
+      s.seconds=end==null?null:Math.round((end-s.start)/1000);
+      s.endExact=next?next.exact:c.endExact;
+      s.byNext=!!next;                              // ended by the charger, not by unplugging
+    });
+  }
+  return charges;
+}
+// Median length of each step, in seconds: {step:[median,count]}. Only stages seen to begin and to
+// end, and ended by the next stage: a stage cut short by unplugging says nothing about the charger.
+function typicalLengths(charges){
+  const by={};
+  for(const c of charges)for(const s of c.stages)
+    if(s.byNext&&s.exact&&s.endExact)(by[s.step]=by[s.step]||[]).push(s.seconds);
+  const out={};
+  for(const k in by){const v=by[k].sort((a,b)=>a-b),n=v.length;
+    out[k]=[n%2?v[(n-1)/2]:Math.round((v[n/2-1]+v[n/2])/2),n];}
+  return out;
+}
+//</charges-js>
+const $=id=>document.getElementById(id);
+const COL=['','#7e57c2','#5c6bc0','#ef6c00','#f9a825','#26a69a','#8d6e63','#9ccc65','#66bb6a'];
+const dur=s=>{s=Math.max(0,Math.round(s/60));return s<60?s+' min':Math.floor(s/60)+' h '+String(s%60).padStart(2,'0')+' min';};
+const hm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+const day=t=>new Date(t).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function lengthText(s,now){
+  if(s.seconds==null)return dur((now-s.start)/1000)+' so far';
+  return (s.exact?(s.endExact?'':'&le; '):(s.endExact?'&ge; ':'~ '))+dur(s.seconds);
+}
+fetch('log').then(r=>{if(!r.ok)throw new Error(r.status+' '+r.statusText);return r.text();}).then(text=>{
+  const lines=[];let bad=0;
+  for(const l of text.split('\n'))if(l.trim()){try{lines.push(JSON.parse(l));}catch(e){bad++;}}
+  const charges=splitCharges(lines),now=Date.now();
+  $('sum').textContent=lines.length+' changes in the card\'s log, '+charges.length+' charge'+(charges.length==1?'':'s')+
+                       (bad?' ('+bad+' unreadable lines skipped)':'')+'.';
+  let html='';
+  for(const c of charges.slice().reverse()){
+    const first=c.stages[0],total=(c.end==null?now:c.end)-first.start;
+    html+='<h2>'+day(first.start)+', '+(first.exact?'':'by ')+hm(first.start)+' &rarr; '+
+          (c.end==null?'still charging':hm(c.end)+' ('+esc(c.endReason)+')')+'</h2>';
+    html+='<p class="note">Program '+esc(c.mode)+'; '+(first.exact?'':'at least ')+dur(total/1000)+
+          (c.end==null?' so far, last change '+hm(c.last):'')+'.</p><div class="bar">';
+    for(const s of c.stages){const len=(s.seconds==null?(now-s.start)/1000:s.seconds);
+      html+='<div style="flex:'+Math.max(len,1)+';background:'+COL[s.step]+'" title="'+s.step+' '+esc(s.stage)+'"></div>';}
+    html+='</div><table><tr><th>Stage</th><th>Began</th><th>Lasted</th></tr>';
+    for(const s of c.stages)
+      html+='<tr><td><span class="sw" style="background:'+COL[s.step]+'"></span>'+s.step+' '+esc(s.stage)+'</td><td>'+
+            (s.exact?'':'by ')+hm(s.start)+'</td><td>'+lengthText(s,now)+'</td></tr>';
+    html+='</table>';
+  }
+  $('charges').innerHTML=html||'<p class="note">No charges in the log yet.</p>';
+  const typ=typicalLengths(charges),names={};
+  for(const c of charges)for(const s of c.stages)names[s.step]=s.stage;
+  let t='<table><tr><th>Stage</th><th>Typical</th><th>Seen</th></tr>';
+  for(const k of Object.keys(typ).sort((a,b)=>a-b))
+    t+='<tr><td><span class="sw" style="background:'+COL[k]+'"></span>'+k+' '+esc(names[k])+'</td><td>'+dur(typ[k][0])+
+       '</td><td>'+typ[k][1]+' time'+(typ[k][1]==1?'':'s')+'</td></tr>';
+  $('typical').innerHTML=Object.keys(typ).length?t+'</table>':'<p class="note">None seen from start to end yet.</p>';
+}).catch(e=>{$('sum').textContent='Couldn\'t read the card\'s log: '+e.message;});
 </script></body></html>
 )HTML";
 
@@ -1030,9 +1233,10 @@ static void handleLayout(WiFiClient &c) {
   }
   char cal[32];
   isoTime(l.calibratedAt, cal, sizeof cal);
-  int len = snprintf(json, sizeof json, "{\"width\":%d,\"height\":%d,\"pitch\":%.2f,\"threshold\":%u,\"radius\":%u,"
-                     "\"exposure\":%u,\"gain\":%u,\"matched\":%u,\"rms\":%.2f,\"calibrated\":\"%s\",\"names\":[",
-                     frameWidth, frameHeight, l.pitch, l.threshold, l.radius, l.exposure, l.gain, l.matched, l.rms, cal);
+  int len = snprintf(json, sizeof json, "{\"width\":%d,\"height\":%d,\"pitch\":%.2f,\"threshold\":%u,\"dim_threshold\":%u,"
+                     "\"radius\":%u,\"exposure\":%u,\"gain\":%u,\"matched\":%u,\"rms\":%.2f,\"calibrated\":\"%s\",\"names\":[",
+                     frameWidth, frameHeight, l.pitch, l.threshold, l.dimThreshold, l.radius, l.exposure, l.gain,
+                     l.matched, l.rms, cal);
   for (int i = 0; i < ctek::kLeds; i++) len += snprintf(json + len, sizeof json - len, "%s\"%s\"", i ? "," : "", ctek::kNames[i]);
   len += snprintf(json + len, sizeof json - len, "],\"short\":[");
   for (int i = 0; i < ctek::kLeds; i++) len += snprintf(json + len, sizeof json - len, "%s\"%s\"", i ? "," : "", ctek::kShortNames[i]);
@@ -1130,11 +1334,12 @@ static void handleCalibrate(WiFiClient &c, const String &ip, bool save) {
   const ctek::Layout &l = d.layout;
   int len = snprintf(j, cap,
                      "{\"ok\":%s,\"saved\":%s,\"ambiguous\":%s,\"message\":\"%s\",\"ms\":%u,\"matched\":%u,"
-                     "\"rms\":%.2f,\"pitch\":%.2f,\"rotation\":%.1f,\"threshold\":%u,\"radius\":%u,\"exposure\":%u,"
-                     "\"gain\":%u,\"brightness_tuning\":\"%s\",\"brightness_trials\":[",
+                     "\"rms\":%.2f,\"pitch\":%.2f,\"rotation\":%.1f,\"threshold\":%u,\"dim_threshold\":%u,"
+                     "\"radius\":%u,\"exposure\":%u,\"gain\":%u,\"brightness_tuning\":\"%s\",\"step7_min\":%d,"
+                     "\"confirm_unlit_max\":%d,\"confirm_frames\":%d,\"brightness_trials\":[",
                      d.ok ? "true" : "false", saved ? "true" : "false", d.ambiguous ? "true" : "false", d.message,
-                     (unsigned)d.ms, l.matched, l.rms, l.pitch, d.rotationDeg, l.threshold, l.radius, l.exposure, l.gain,
-                     tuningResult);
+                     (unsigned)d.ms, l.matched, l.rms, l.pitch, d.rotationDeg, l.threshold, l.dimThreshold, l.radius,
+                     l.exposure, l.gain, tuningResult, confirmStep7Min, confirmUnlitMax, kConfirmFrames);
   for (int i = 0; d.ok && i < exposureTrialCount && len < (int)cap; i++)
     len += snprintf(j + len, cap - len, "%s{\"exposure\":%u,\"lit_min\":%d,\"unlit_max\":%d}", i ? "," : "",
                     exposureTrials[i].exposure, exposureTrials[i].litMin, exposureTrials[i].unlitMax);
@@ -1267,6 +1472,49 @@ static void serveSdFile(WiFiClient &c, const String &path, const char *type) {
   f.close();
 }
 
+// The card's log split into charges (ctek_charges.cpp): how long each stage took, and the current
+// charge's stages, for the CYD display, which has too little memory to read the whole log. The
+// same rules as the charges page; the card lock is held only per chunk.
+static void handleChargesJson(WiFiClient &c) {
+  if (!sdOk) {
+    sendError(c, 503, "No microSD card");
+    return;
+  }
+  File f;
+  {
+    std::lock_guard<std::mutex> lock(sdMutex);
+    f = SD_MMC.open(CHANGES_LOG, FILE_READ);
+  }
+  ctek::ChargeLog log;
+  if (f) {
+    std::unique_ptr<char[]> buf(new char[4096]);
+    std::string line;
+    for (;;) {
+      size_t got;
+      {
+        std::lock_guard<std::mutex> lock(sdMutex);
+        got = f.read(reinterpret_cast<uint8_t *>(buf.get()), 4096);
+      }
+      if (got == 0) break;
+      for (size_t i = 0; i < got; i++) {
+        if (buf[i] != '\n') {
+          if (line.size() < 1024) line += buf[i];
+        } else if (!line.empty()) {
+          log.add(line.c_str());
+          line.clear();
+        }
+      }
+      delay(1);   // let the other tasks on this core run: a year's log is a few MB
+    }
+    if (!line.empty()) log.add(line.c_str());
+    std::lock_guard<std::mutex> lock(sdMutex);
+    f.close();
+  }
+  log.finish();
+  const std::string json = log.json();
+  sendJson(c, json.c_str(), json.size());
+}
+
 // The pictures saved on the card, as JSON: {"snaps":[{"name":..,"size":..},...]}.
 static void handleSnapsList(WiFiClient &c) {
   if (!sdOk) {
@@ -1330,6 +1578,10 @@ static void handleConnection(WiFiClient &c) {
     LOG("%s %s %s 405", ip.c_str(), req.method.c_str(), path.c_str());
   } else if (path == "/" || path == "/index.html") {
     sendResponse(c, 200, "text/html; charset=utf-8", CHARGER_PAGE, sizeof CHARGER_PAGE - 1);
+  } else if (path == "/charges") {
+    sendResponse(c, 200, "text/html; charset=utf-8", CHARGES_PAGE, sizeof CHARGES_PAGE - 1);
+  } else if (path == "/charges.json") {
+    handleChargesJson(c);
   } else if (path == "/live") {
     sendResponse(c, 200, "text/html; charset=utf-8", page, strlen(page));
   } else if (path == "/status") {
@@ -1577,9 +1829,9 @@ void setup() {
   const bool stored = loadLayout(layout);
   ledReader.setLayout(layout);
   applyExposure(layout);
-  LOG("LED layout: %s (%u lit LEDs, fit error %.1f px, spacing %.1f px, threshold %u, %s)",
+  LOG("LED layout: %s (%u lit LEDs, fit error %.1f px, spacing %.1f px, threshold %u, steps 7-8 %u, %s)",
       stored ? "found by discovery, from flash" : "built-in default", layout.matched, layout.rms, layout.pitch,
-      layout.threshold, layout.exposure ? "fixed exposure" : "auto exposure");
+      layout.threshold, layout.dimThreshold, layout.exposure ? "fixed exposure" : "auto exposure");
   startSd();
   history = static_cast<LedEvent *>(heap_caps_calloc(HISTORY_SIZE, sizeof(LedEvent), MALLOC_CAP_SPIRAM));
   snprintf(page, sizeof page,

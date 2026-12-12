@@ -405,6 +405,10 @@ void Reading::ledCodes(char *out) const {
   out[kLeds] = 0;
 }
 
+int Layout::thresholdFor(int led) const {
+  return (led == kStep7 || led == kStep8) && dimThreshold ? dimThreshold : threshold;
+}
+
 void Reader::setLayout(const Layout &l) {
   layout_ = l;
   for (auto &h : history_) h = 0;
@@ -419,7 +423,7 @@ bool Reader::sample(const Yuv422 &f) {
   const uint64_t mask = (1ULL << samples_) - 1;
   for (int i = 0; i < kLeds; i++) {
     const int peak = peakAt(f, std::lround(layout_.x[i]), std::lround(layout_.y[i]), layout_.radius);
-    const bool lit = peak >= layout_.threshold && peak >= next.background + 80;
+    const bool lit = peak >= layout_.thresholdFor(i) && peak >= next.background + 80;
     next.peaks[i] = peak;
     history_[i] = (history_[i] << 1) | (lit ? 1 : 0);
     const uint64_t h = history_[i] & mask;
