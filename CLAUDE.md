@@ -27,10 +27,15 @@ file is the current state, the next steps, and how we work.
 ## State on 2026-12-12 at ~18:20
 
 - **Git:**
-  - **Pushed:** main = origin/main = `9ab9d80`: fixes 1–4 below, the new PC layout, the event
-    logger's watchdog, and docs.
-  - **Not yet committed:** `cyd-display/` (the CYD display), `.gitignore`, the README and this
-    file.
+  - **Pushed:** main = origin/main = `5979e63`: the CYD display, on top of fixes 1–4 below, the
+    new PC layout, the event logger's watchdog, and docs.
+  - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
+    then main was force-pushed.
+    - **Hashes:** all but the first two commits changed, so hashes quoted from before then no
+      longer exist. For example, `9ab9d80` is now `5a28e5e`.
+    - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
+      origin/main.
+  - **Not yet committed:** this file.
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Live:** it read step 4 Absorption, `01111100000110`, the same as the ESP32 gave the PC at
