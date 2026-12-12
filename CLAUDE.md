@@ -17,14 +17,35 @@ file is the current state, the next steps, and how we work.
   - **Address:** 192.168.1.116.
   - **SSH:** `ssh -i ~/.ssh/ctek-pi_claude claude@ctek-pi` (key only, passwordless sudo).
   - **Boot:** ~3 min to the stream.
+- **CYD `cyd-display/`:** an indoor display of the charger (README "The CYD display").
+  - **Board:** RailInfo's second landscape CYD (ESP32-2432S028, ILI9342, no PSRAM), MAC
+    28:05:a5:2e:f3:30, MicroPython 1.27.0. CH340 on COM4 on 12 Dec; ports shuffle, so check
+    the MAC (`mpremote connect COMx exec` with `network.WLAN().config('mac')`).
+  - **Shared with RailInfo:** `boards.py` and `lib/` are RailInfo's `clients/cyd` files,
+    unchanged, so both clients live on the board. Ours are prefixed `ctek_`, plus `/ctek/`.
 
-## State on 2026-12-12 at ~17:30
+## State on 2026-12-12 at ~18:20
 
 - **Git:**
-  - **Pushed:** main = origin/main = `363af77`: fixes 1–3 below, `tools/esp32-serial.py`, and
-    docs.
-  - **Not yet committed:** fix 4 (firmware and `tools/ctek-leds.ps1`), the new PC layout, the
-    event logger's watchdog, the README and this file.
+  - **Pushed:** main = origin/main = `9ab9d80`: fixes 1–4 below, the new PC layout, the event
+    logger's watchdog, and docs.
+  - **Not yet committed:** `cyd-display/` (the CYD display), `.gitignore`, the README and this
+    file.
+- **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
+  RailInfo. See Next steps 7.
+  - **Live:** it read step 4 Absorption, `01111100000110`, the same as the ESP32 gave the PC at
+    the same moment.
+  - **Also tested:**
+    - **No reply:** the reading stays, and the bottom line turns red after 15 s.
+    - **Demo readings:** through both views with no errors.
+    - **Boot:** after a reset it comes up in the charger display.
+  - **10-minute soak:** 111 readings, none missed. Free heap, measured before each `gc`,
+    stayed flat: ~53.9 KB zoomed, ~40.0 KB in the whole view.
+  - **Don't leave it stopped:** connecting with `mpremote` stops `main.py`, so finish with
+    `mpremote connect COM4 reset`. To watch it without stopping it, read the serial port with
+    DTR and RTS low, as `tools/esp32-serial.py` does (that script is fixed to COM3).
+  - **The picture:** CTEK's photo 1 (the one `ctek_leds.cpp` MX/MY were measured on), built by
+    `cyd-display/tools/make_art.py` with RailInfo's venv Python (it has Pillow).
 - **ESP32 firmware:** the **new firmware** runs on the device. It was flashed by USB at ~16:00
   on 12 Dec, then installed four times over WiFi, the last time with fix 4. That install took
   65 s, from the box during Bulk.
@@ -60,8 +81,10 @@ file is the current state, the next steps, and how we work.
     - **Checked:** the circles land on the LEDs, and `/status` reads step 3, Bulk, car + AGM,
       power on.
     - **Brightness tuning was skipped,** since step 7 isn't lit. Run it again in Float.
-- **Fitted on 12 Dec** (the user): the ferrites, and the ESP32 moved as far from the charger as
-  the box allows.
+- **Changed on 12 Dec** (the user):
+  - **Ferrites:** fitted.
+  - **The ESP32:** moved as far from the charger as the box allows.
+  - **The box:** rotated so the ESP32's antenna is nearer the access point it uses.
 - **Charger:** charging the car again, program car + AGM.
   - **12 Dec, evening:** back on the car at ~17:15 after a spell on the bench. Step 3 (Bulk)
     at 17:20.
@@ -85,8 +108,22 @@ file is the current state, the next steps, and how we work.
   - **Being judged:** the connection log runs from 17:21 on 12 Dec, for 4 h, into
     `logs/ferrite-2026-12-12/`. It's a background job of this session, so it stops if the
     session ends.
-  - **First signs:** 10 of 10 pings during early Bulk (42 ms average), and an OTA install got
-    through. The ESP32 heard the access point at −69 dBm (−43 on the desk).
+  - **First 50 min (17:21–18:11):**
+    - **Loss:** 2 of 945 pings (0.2%).
+    - **Median replies:** 29–34 ms per 10 minutes. Every snapshot arrived.
+    - **The charger:** Absorption from 17:32:47, after 12 min of Bulk.
+    - **11 Dec at the same stage:** 43–67% loss and 300–590 ms medians. Even the quietest time
+      then, Float overnight, had medians of 92 ms (63–222 ms).
+  - **Why it can't be credited yet:**
+    - **Four changes at once:** the ferrites, the ESP32's distance from the charger, the box's
+      rotation towards the access point, and the new firmware, which encodes JPEGs only on
+      demand.
+    - **Probably a lower current:** today's battery was full in Float this morning, and loss
+      follows the charging current.
+    - **What does stand:** the 3× shorter reply times show the link itself is better, not just
+      quieter.
+  - **Signal:** the ESP32 hears the access point at −69 dBm (−43 on the desk). There's no
+    earlier reading from the ESP32's side in the box; the router heard it at −64 dBm.
 - **Pi:** shut down (`shutdown -h`) on 2026-12-11; it needs a power cycle to start.
 - **Event logger:** running since 17:30 on 12 Dec, also a background job of this session:
   `pwsh tools/ctek-events.ps1 -Log logs/ctek-events.log`. It logs the ESP32's own readings, one
@@ -117,6 +154,8 @@ file is the current state, the next steps, and how we work.
    - **Compare with:** 64% loss (20:47–21:12) and 45% (21:13–22:25) on 11 Dec, without
      ferrites.
    - **Caveat:** a flatter or fuller battery changes the current, so note the battery's state.
+   - **A fair test of loss:** the first 2 h of a charge from a flatter battery, after the car
+     has been used. 12 Dec's charge started from a battery that was full that morning.
 2. **Check the remaining LED positions when they light:**
    - **Since the move on 12 Dec:** all 14 positions come from discovery on 6 lit LEDs (power,
      steps 1–3, car, AGM). The ESP32 and PC copies agree within 0.7 px.
@@ -187,6 +226,12 @@ file is the current state, the next steps, and how we work.
      re-tuning, and isn't planned.
    - **Long-term power supply:** a Mean Well HDR-15-5 (DIN rail, −30 to +70 °C) was suggested,
      plus silica gel or a vent against condensation.
+7. **The CYD display:**
+   - **Colours:** the user confirmed on 12 Dec that they look right with `make_art.py --green`
+     at 0.9, the default. To change them: rerun it, then `deploy.ps1 -Port COM4 -Autostart`.
+   - **Taps work:** the user switched views by tapping during the first live run. Each press is
+     logged over USB as `press:`, with BOOT or the touch pressure.
+   - **Step 8 and the error light:** never seen lit for real. The demo readings draw them.
 
 ## How we work
 

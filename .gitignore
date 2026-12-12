@@ -8,3 +8,6 @@ shots/
 __pycache__/
 # Readings logged by tools/ctek-leds.ps1 -Log
 logs/
+# The CYD display's settings (WiFi password) and its picture previews
+cyd-display/ctek_config.py
+cyd-display/art/preview/

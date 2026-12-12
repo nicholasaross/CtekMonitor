@@ -1,0 +1,15 @@
+# Copy to ctek_config.py (which git ignores) and fill in the WiFi details.
+
+WIFI_SSID = "your-ssid"
+WIFI_PASSWORD = "your-password"
+
+# The ESP32 camera in the charger box. An IP address: MicroPython here can't resolve local
+# host names (ctek-esp32 is 192.168.1.229).
+STATUS_URL = "http://192.168.1.229:8000/status"
+
+# How often to ask. The ESP32 judges each LED over 4 seconds, so faster gains little.
+POLL_INTERVAL_S = 5
+
+# True cycles made-up readings (all off, power only, Bulk, Float, all on, all blinking) instead
+# of asking the ESP32, to check every LED's look on the panel.
+DEMO = False

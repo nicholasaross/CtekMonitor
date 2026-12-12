@@ -32,6 +32,7 @@ frame rate, so the two can be compared. See [ESP32-S3 camera](#esp32-s3-camera-c
 | `tools/ctek-mxs5-layout.json` | (read by `ctek-leds.ps1`) | Where each charger LED appears in the ESP32's picture, and the brightness threshold |
 | `tools/ctek-events.ps1` | (run on the PC) | Follows the ESP32's live LED readings (`/events`) and logs each change |
 | `tools/esp32-ota.ps1` | (run on the PC) | Builds the ESP32 firmware and installs it over WiFi |
+| `cyd-display/` | (copied to a CYD, not the Pi) | MicroPython client showing the charger's picture with its LEDs as the ESP32 reads them (see [The CYD display](#the-cyd-display-cyd-display)) |
 
 ## Hardware
 
@@ -769,6 +770,73 @@ fetched a snapshot every 10 minutes. The charging step comes from the LED log.
     time.
   - **Judging the ferrites:** compare loss over the first two hours of a similar charge with
     them fitted. Float can't show a difference.
+
+### The CYD display (`cyd-display/`)
+
+A CYD (ESP32-2432S028: an original ESP32 with no PSRAM, a 2.8" 320×240 colour screen and
+touch) shows the charger indoors. It draws CTEK's picture of the MXS 5.0, with each LED lit,
+off or blinking as `/status` reports it.
+
+- **The board:** the second of RailInfo's two landscape CYDs.
+  - **Identity:** MAC 28:05:a5:2e:f3:30, MicroPython 1.27.0, ILI9342 panel. Its CH340 was on
+    COM4 on 12 Dec, but COM ports shuffle, so check the MAC.
+  - **Shared with RailInfo:** the display driver, `boards.py` and the font are RailInfo's
+    (`D:\Projects\RailInfo\clients\cyd`), unchanged, so both clients can live on the board.
+- **The screen:**
+  - **Two views:** zoomed on the lights (picture 320×159), and the whole charger (320×119, the
+    white background turned black). BOOT or a tap switches between them.
+  - **The LEDs:**
+    - **Steps:** lit ones are orange or green with a glow. Unlit ones are a dark disc with
+      their white ring and number.
+    - **Program, power and error:** dots, either lit or grey.
+    - **Blinking:** half a second on, half off.
+  - **The text below:**
+    - **Large:** the step and stage, e.g. `4 Absorption`: orange for steps 1–6, green for 7–8.
+    - **Then:** the program and the time of the last change, or `Error light on` in red.
+    - **Last line:** `Updated 18:05:17`, with `-71 dBm` on the right: the ESP32's clock and
+      signal.
+    - **The whole view** adds the time of the last change, power and error.
+  - **When the box doesn't answer:** the last reading stays. After 15 s the bottom line turns
+    red: `No reply for 3 min`, with `last 18:05` on the right.
+- **How it works:**
+  - **Polling:** `/status` every 5 s, with a 4 s timeout so a lossy link can't hang it.
+  - **Drawing:**
+    - **The picture:** no whole screen fits in memory, so the base picture (every LED off)
+      streams from flash in 8-row chunks.
+    - **A changed LED:** one cell of about 1 KB is resent, the LED's on or off version.
+    - **Text:** RailInfo's way: Writer draws into a 1-bit strip, coloured as it's sent, and
+      only changed lines are resent.
+  - **Over USB:** it prints each reading, the free heap and each changed text line, which
+    shows what's on the screen.
+- **The pictures:** `tools/make_art.py` makes them from `art/mxs5-front.webp`.
+  - **The source:** CTEK's product photo, the one the firmware's panel model was measured on,
+    so the LED centres come from `ctek_leds.cpp` (MX/MY).
+  - **Running it:** it needs Pillow, which RailInfo's venv has; `uv run --offline --with
+    pillow` can't resolve it here.
+    `D:\Projects\RailInfo\.venv\Scripts\python.exe -I cyd-display\tools\make_art.py`
+  - **Output:** `ctek_art.py` and `ctek/*` go to the device and are in git. Previews at 3× go
+    to `art/preview/`, which git ignores.
+  - **`--green`** (default 0.9): scales the device files' green, since this TFT shows green
+    strongly.
+- **Installing:**
+  1. Copy `ctek_config.py.example` to `ctek_config.py` (ignored by git) and fill in the WiFi.
+  2. `pwsh cyd-display/deploy.ps1 -Port COM4 -Autostart`. Without `-Autostart`, RailInfo
+     stays `main.py`; try the display with `mpremote connect COM4 run cyd-display/ctek_client.py`.
+  3. **Back to RailInfo:** `mpremote connect COM4 cp :railinfo_client.py :main.py`, then
+     `mpremote connect COM4 reset`. The board's `railinfo_client.py` is the one it ran,
+     older than RailInfo's repo copy.
+- **`DEMO = True`** in `ctek_config.py` cycles made-up readings (all off, power only, Bulk,
+  Float, all on, all blinking), to check every LED's look without the charger changing.
+- **Tested on 12 Dec:**
+  - **Live:** it showed step 4 Absorption, `01111100000110`, the same as the ESP32 gave the PC.
+  - **No reply:** with replies cut off after two, the reading stayed, and the red line appeared
+    19 s after the last good reply.
+  - **10-minute run:** 111 readings, none missed. Free heap stayed flat: ~53.9 KB in the
+    zoomed view, ~40.0 KB in the whole view.
+  - **Colours:** they look right on the panel with `--green` at 0.9.
+- **Watching it over USB:** connecting with `mpremote` stops the running client, so reset the
+  board afterwards. Reading the serial port with DTR and RTS low watches it without stopping
+  it.
 
 ## Comparing the two cameras
 
