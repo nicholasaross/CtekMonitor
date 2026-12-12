@@ -21,11 +21,9 @@ file is the current state, the next steps, and how we work.
 ## State on the morning of 2026-12-12
 
 - **Git:**
-  - **Pushed:** main = origin/main = `c0229b3`, which adds this file.
-  - **Not yet committed:** the 12 Dec updates.
-    - The layout file `tools/ctek-mxs5-layout.json`.
-    - The step 7 fix in the firmware and `tools/ctek-leds.ps1`.
-    - The README and this file.
+  - **Pushed:** main = origin/main = `a846522`: the step 7 fix in the firmware and
+    `tools/ctek-leds.ps1`, the new layout, and docs.
+  - **Not yet committed:** the overnight WiFi results in the README and this file.
 - **ESP32 firmware:** still runs the **older firmware**: stream, snapshot, `/` page, green-gain fix,
   USB serial test commands. The **new firmware** (`581f0cc` plus the 12 Dec step 7 fix) has
   **never run on the device**:
@@ -40,11 +38,14 @@ file is the current state, the next steps, and how we work.
   - **Step 7 is a yellow-green LED** that reads only 247–251 on camera; the orange LEDs saturate
     at 250–255. See README "The MXS 5.0's lights".
 - **WiFi in the box:** bad while charging hard. The router hears the ESP32 at −64 dBm, so it's
-  the charger's noise at the ESP32.
-  - **Over the evening:** ping loss fell as absorption tapered: 67% at 21:13, 43% at 22:05, 2%
-    at 22:45.
-  - **In Float:** 0–2% loss from 06:39 to 07:49 (`summary.log`). The full overnight analysis is
-    next step 1.
+  the charger's noise at the ESP32. Full results are in README "WiFi in the box".
+  - **Loss follows the charging current, not the step:**
+    - 64% during Bulk and early Absorption (20:47–21:12).
+    - 45% from 21:13 to 22:25.
+    - Down to under 1% by 22:45, as Absorption tapered, two hours before Float.
+    - 0.4% for the rest of Absorption and 0.8% over 8 h of Float.
+  - **Two blips in Float:** a ~90 s outage at 03:00:35, and ~200 ms median replies at
+    08:09–08:29. The causes are unknown.
   - **Fixes planned:** the user will fit clip-on ferrites: a 13 mm one on the ESP32's USB-C cable
     (17 AWG, ~4.5–5 mm) with 3 turns near the board, others on the charger's leads. README
     "WiFi in the box" lists the full set of fixes.
@@ -55,18 +56,22 @@ file is the current state, the next steps, and how we work.
     - **Restarted:** ~08:05 on 12 Dec with the new layout. Readings before that used threshold
       235 and the old step 5–7 positions.
     - **Up to 07:55:** 599 readings, none failed.
-  - **Connection log:** `logs/overnight/esp32-overnight.sh`, until ~08:50 on 12 Dec.
+  - **Connection log:** `logs/overnight/esp32-overnight.sh`, finished at 08:49 on 12 Dec.
     `logs/overnight/summary.log` has 10-minute loss and latency, `pings.log` every ping, and
     `snaps/` a snapshot every 10 min. An earlier short log is in `logs/esp32-ping-2026-12-11-2047.log`.
+    The script takes the hours and the folder as arguments, for the ferrite test.
   - **Storage:** `logs/` is ignored by git.
 
 ## Next steps
 
-1. **Summarise the overnight logs:** loss over time from `logs/overnight/summary.log`, set
-   against the charging step from `logs/ctek-leds.log` (and the snapshots).
-   - **Question:** does the link recover as absorption tapers and the charger reaches 7/8 (Float /
-     Pulse)?
-   - **Then:** add the result to README "WiFi in the box".
+1. **Judge the ferrites** once they're fitted:
+   - **When:** log the connection over the first ~2 hours of the next charge, Bulk and early
+     Absorption. Float can't show a difference.
+   - **How:** `bash logs/overnight/esp32-overnight.sh <hours> <folder>`. The script isn't in git,
+     since `logs/` is ignored.
+   - **Compare with:** 64% loss (20:47–21:12) and 45% (21:13–22:25) on 11 Dec, without
+     ferrites.
+   - **Caveat:** a flatter or fuller battery changes the current, so note the battery's state.
 2. **Check the remaining LED positions when they light:**
    - **Done on 12 Dec:** steps 5–7 were measured on eight Float snapshots and moved 1–2 px in
      the layout.

@@ -664,9 +664,11 @@ highest step light that isn't off.
 ### WiFi in the box
 
 - **The problem:** before the charger started charging the car (the lid may also have been open
-  then), the link was as good as indoors: 0% loss, ~20 ms. Once it was charging, with the lid
-  closed, it fell to **40–84% ping loss** with replies taking 90–1,100 ms. The stream then can't keep a connection, and frames
-  that do arrive are often cut short; the bottom of the picture is missing.
+  then), the link was as good as indoors: 0% loss, ~20 ms. Once it was charging hard, with the
+  lid closed, it fell to **40–84% ping loss** with replies taking 90–1,100 ms. The stream then
+  can't keep a connection, and frames that do arrive are often cut short; the bottom of the
+  picture is missing. It recovered as the charging current tapered (see the overnight log
+  below).
 - **Signal isn't the cause:** the router reports the ESP32 at **−64 dBm**, which should be
   nearly loss-free. The router hears the ESP32 fine, but the ESP32 can't reliably hear the
   router, a few centimetres from the charger. So the cause is noise from the charger at the
@@ -684,9 +686,41 @@ highest step light that isn't off.
   through between drops. The firmware that reads the LEDs on the ESP32 needs only a few hundred
   bytes per change, and `/status` reports the WiFi signal the ESP32 sees.
 
-An overnight log started on 2026-12-11 at 21:02 records loss every 10 minutes, with a snapshot
-of the charger's lights each time. It will show whether the link recovers when the charger
-reaches the low-current maintenance steps (7 and 8).
+**Overnight, 11–12 Dec.** The PC pinged the ESP32 about every 3 s from 20:47 to 08:49, and
+fetched a snapshot every 10 minutes. The charging step comes from the LED log.
+
+| Time | Charging | Pings | Loss | Median reply |
+|---|---|---|---|---|
+| 20:47–21:12 | Bulk, then Absorption from ~20:50 | 900 | 64% | 404 ms |
+| 21:13–22:25 | Absorption, early | 1,139 | 45% (25–67% per 10 min) | 140–590 ms |
+| 22:25–22:45 | Absorption, tapering | 341 | 8% (13%, then 2%) | 90–150 ms |
+| 22:47–00:44 | Absorption, late | 1,989 | 0.4% | 60–110 ms |
+| 00:45–08:49 | Analyse (3 min), then Float | 8,786 | 0.8% | 63–110 ms, ~200 ms 08:09–08:29 |
+
+- **Loss follows the charging current, not the step.**
+  - **When it recovered:** within 20 minutes, from about 45% to under 1%, at 22:25–22:45.
+    That was two hours before Float, as Absorption's current tapered off.
+  - **What it means:** the charger being on doesn't hurt the link, but charging hard does.
+  - **Not measured:** the current itself. The taper is how Absorption works, not a
+    measurement.
+- **Float was clean:** 0.8% loss over 8 hours, with two exceptions.
+  - **An outage at 03:00:35–03:02:06:** 20 pings lost in a row. The LED reader's only slow
+    reading after 22:23 was at the same time. Its timing suggests something scheduled, perhaps
+    the router, but the cause is unknown.
+  - **Slower replies at 08:09–08:29:** the median doubled to about 200 ms. The cause is also
+    unknown.
+- **Replies stay slower than before charging:** 60–110 ms median, against ~20 ms with the lid
+  open before charging. The slowest reply in each 10 minutes is 0.6–2 s even with no loss. The
+  closed lid and the charger haven't been separated as causes.
+- **Snapshots:** 69 of 70 arrived; the one at 21:34 failed. Four were cut short, all before
+  22:00. From 22:04 every one was whole, 6.4–6.6 KB (slightly larger once steps 5–7 lit).
+- **What it means:**
+  - **When the problem happens:** in the first hours of a charge, until about 22:30 here. A
+    flatter battery would make that longer.
+  - **Riding it out:** the ESP32's own LED reading and microSD log can record through that
+    time.
+  - **Judging the ferrites:** compare loss over the first two hours of a similar charge with
+    them fitted. Float can't show a difference.
 
 ## Comparing the two cameras
 
