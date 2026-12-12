@@ -509,9 +509,15 @@ gives every light's state and peak brightness.
   1. It fetches a snapshot, retrying up to 6 times, and rejects frames that arrive short.
   2. It decodes the picture with .NET, so nothing needs installing.
   3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
-     within 3 pixels. A light counts as lit if that peak is at least 238, and at least 80
+     within 3 pixels. A light counts as lit if that peak is at least `minPeak`, and at least 80
      above the picture's median.
-- **Why 238:** it sits midway between the extremes seen overnight on 11–12 Dec.
+- **Now 236:** set by `-Discover -SaveLayout` at 17:29 on 12 Dec, in Bulk, after the camera
+  moved.
+  - **How:** three-quarters of the way from the brightest unlit light (motorcycle, 187) to the
+    dimmest lit one (253).
+  - **Not yet seen:** step 7 since the move. It read 247–251 before.
+- **Before that, 238:** it sat midway between the extremes seen overnight on 11–12 Dec, with
+  the camera's old position.
   - **Lit lights:** the others saturate, the green power light included, reading 250–255.
     Step 7 (green) reads only 247–251.
   - **Unlit lights:** they pick up glow from their neighbours, 12 pixels away, and the glow
@@ -547,9 +553,12 @@ whenever the ESP32 is moved, e.g. when it's unplugged to fit ferrites. **Discove
 from whichever LEDs are lit. It's in the ESP32 firmware (`/calibrate`, `cal`) and in
 `tools/ctek-leds.ps1 -Discover`; the two are the same algorithm.
 
-1. **Find the lit LEDs:** pixels at or above brightness 245, grouped into spots. Fragments of
-   one LED are merged when they're closer than two separate LEDs could be. Each spot's colour
-   (green or orange) comes from its halo, since the core is saturated white.
+1. **Find the lit LEDs:** pixels at or above brightness 245, grouped into spots. Each spot's
+   colour (green or orange) comes from its halo, since the core is saturated white.
+   - **Fragments:** pieces of one LED are merged. Two spots merge only when their gap is under
+     3 px and the smaller one's centre lies within one diameter of the larger one's centre.
+   - **Why the second condition:** lit neighbours that don't touch are always further apart.
+     Without it, the ESP32's raw frames merged neighbours on 2026-12-12 (see the test below).
 2. **Fit a model of the panel:** the 14 LED centres as laid out on the MXS 5.0's front panel
    (measured from CTEK's product photo). Every pair of spots is tried as every pair of LEDs. That
    fixes the scale, rotation and position, so the camera can be at any angle and distance (LED
@@ -625,6 +634,23 @@ Two cases show the limits of the rule. At 231, step 7 sits within a few points o
 light's glow, which reached 228 overnight. Only brightness tuning, which then runs because step
 7 is lit, could separate them. Below 220 it isn't counted at all.
 
+**First run on the ESP32, 2026-12-12 at 17:20** (Bulk, after moving the ESP32 further from the
+charger): the camera had moved, so the built-in positions missed every LED.
+- **First try:** wrong by ~5–7 px.
+  - **The cause:** lit LED cores in the raw frame were ~70–80 px in area, ~4.9 px in radius,
+    and neighbours were 12.7 px apart.
+  - **What went wrong:** the old merge rule (gap under 3 px) joined steps 2 and 3, and car and
+    AGM. Discovery then fitted the car LED to the middle of the car/AGM pair.
+  - **The PC's copy was right:** the JPEG cores were smaller, so it found all 6 lit LEDs.
+- **With the second merge condition:**
+  - **On the ESP32:** all 6 lit LEDs became spots and matched. Fit error 0.48 px, spacing
+    12.6 px, rotation −9.5°, 299 ms. That agrees with the PC (0.5 px, 12.7 px, −9.3°).
+  - **Saved:** threshold 240, with the brightest unlit LED at 213 and lit ones at 254.
+  - **The PC's copy on all 76 snapshots:** 64 unchanged. 9 Float fits kept all 10 lit LEDs,
+    with an equal or lower fit error, and kept fragments of the dim step 7 as extra unmatched
+    spots. One overnight fit improved, and the 3-LED bench shots went from "only 2 matched" to
+    "ambiguous", correctly.
+
 **Firmware status:** the firmware's version is a straight port of the PC version. It compiles,
 but hasn't yet been run on the ESP32 (see the install steps below). Nor have brightness tuning,
 the microSD logging or updates over WiFi, which need the camera and card.
@@ -663,6 +689,10 @@ highest step light that isn't off.
 - **PC tools:**
   - **`tools/ctek-events.ps1 -Log logs/ctek-events.log`:** follows `/events` and logs each
     change, catching up from `/history` after a dropout.
+    - **Silent connections:** 45 s with nothing, not even the 15 s keep-alive, counts as a
+      dropout, since a WiFi drop can leave the connection open but dead. Tested on 12 Dec
+      against a fake feed that went silent: it gave up after exactly 45 s.
+    - **Not yet tested:** catching up from `/history` after a real dropout.
   - **`tools/esp32-ota.ps1`:** builds the firmware and installs it over WiFi.
 
 **Installing it** (once, by USB; after that `tools/esp32-ota.ps1` installs updates over WiFi):

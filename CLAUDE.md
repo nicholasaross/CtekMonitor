@@ -18,14 +18,16 @@ file is the current state, the next steps, and how we work.
   - **SSH:** `ssh -i ~/.ssh/ctek-pi_claude claude@ctek-pi` (key only, passwordless sudo).
   - **Boot:** ~3 min to the stream.
 
-## State on 2026-12-12 at ~16:30
+## State on 2026-12-12 at ~17:30
 
 - **Git:**
-  - **Pushed:** main = origin/main = `3866ccf`: the three firmware fixes below,
-    `tools/esp32-serial.py`, and docs.
-  - **Not yet committed:** this file's notes on the box and the status log.
+  - **Pushed:** main = origin/main = `363af77`: fixes 1–3 below, `tools/esp32-serial.py`, and
+    docs.
+  - **Not yet committed:** fix 4 (firmware and `tools/ctek-leds.ps1`), the new PC layout, the
+    event logger's watchdog, the README and this file.
 - **ESP32 firmware:** the **new firmware** runs on the device. It was flashed by USB at ~16:00
-  on 12 Dec, then installed three times over WiFi, the last time with fix 3.
+  on 12 Dec, then installed four times over WiFi, the last time with fix 4. That install took
+  65 s, from the box during Bulk.
   - **What it adds:** on-device LED reader, `/status`, `/events`, `/history`, `/calibrate`
     discovery with brightness tuning, microSD logging, OTA `/update`.
   - **Fix 1, OTA:** the first two WiFi installs stalled after 37 KB and 129 KB of 1.3 MB.
@@ -42,17 +44,27 @@ file is the current state, the next steps, and how we work.
     reformatted it FAT on the PC and put it back. Now it mounts (`960 MB card`), and `/log`,
     `/snaps` and `/snaps/<name>` work. So does `/statuslog`: its first line arrived at 600 s of
     uptime (16:50:03).
-  - **Where it is:** back in the box since ~17:00 on 12 Dec, on WiFi (10 of 10 pings, 11 ms).
-  - **Not calibrated yet:** it still uses the built-in default layout.
-    - **The camera moved:** the default positions now miss every LED by ~15–25 px, so `/status`
-      reads nothing lit.
-    - **Lit at 17:00:** only power (green, ~229,349) and two mode LEDs (~327,338 and
-      ~337,338). The background was 12 under auto exposure.
-    - **Why so few:** the charger was on the bench, not connected to the car.
+  - **Fix 4, discovery merged neighbours:**
+    - **The problem:** in raw frames, lit LED cores have ~4.9 px radius and sit 12.7 px apart.
+      The fragment-merge rule (gap under 3 px) joined steps 2+3 and car+AGM, so the first fit
+      was ~5–7 px off.
+    - **The fix:** spots now also have to lie within one diameter of the larger spot's centre
+      to merge. It's in both copies, and tested on all 76 snapshots (README "Finding the
+      lights after the camera moves").
+  - **Where it is:** back in the box since ~17:00 on 12 Dec.
+  - **Calibrated at 17:26:28 on 12 Dec, in Bulk:**
+    - **The fit:** 6 lit LEDs matched (power, steps 1–3, car, AGM). Fit error 0.48 px,
+      spacing 12.6 px, rotation −9.5°, 299 ms.
+    - **The threshold:** 240 under auto exposure. The brightest unlit LED reads 213
+      (motorcycle) and lit ones 254.
+    - **Checked:** the circles land on the LEDs, and `/status` reads step 3, Bulk, car + AGM,
+      power on.
+    - **Brightness tuning was skipped,** since step 7 isn't lit. Run it again in Float.
 - **Fitted on 12 Dec** (the user): the ferrites, and the ESP32 moved as far from the charger as
   the box allows.
-- **Charger:** on the bench, not connected to the car, at 17:00 on 12 Dec. Before that it was
-  charging the car, program car + AGM.
+- **Charger:** charging the car again, program car + AGM.
+  - **12 Dec, evening:** back on the car at ~17:15 after a spell on the bench. Step 3 (Bulk)
+    at 17:20.
   - **11 Dec:** step 3 (Bulk) at ~20:45, then step 4 (Absorption) from ~20:50.
   - **12 Dec:** step 5 (Analyse) at ~00:45 for ~3 min, then step 7 (Float) from 00:48. Still
     Float at 10:11, the last reading before the ESP32 came indoors.
@@ -68,9 +80,17 @@ file is the current state, the next steps, and how we work.
   - **Two blips in Float:** a ~90 s outage at 03:00:35, and ~200 ms median replies at
     08:09–08:29. The causes are unknown.
   - **Ferrites:** a 13 mm one on the ESP32's USB-C cable (17 AWG, ~4.5–5 mm) with 3 turns near
-    the board, others on the charger's leads. Fitted on 12 Dec, not yet judged. README "WiFi in
-    the box" lists the full set of fixes.
+    the board, others on the charger's leads. Fitted on 12 Dec, and the ESP32 is now further
+    from the charger. README "WiFi in the box" lists the full set of fixes.
+  - **Being judged:** the connection log runs from 17:21 on 12 Dec, for 4 h, into
+    `logs/ferrite-2026-12-12/`. It's a background job of this session, so it stops if the
+    session ends.
+  - **First signs:** 10 of 10 pings during early Bulk (42 ms average), and an OTA install got
+    through. The ESP32 heard the access point at −69 dBm (−43 on the desk).
 - **Pi:** shut down (`shutdown -h`) on 2026-12-11; it needs a power cycle to start.
+- **Event logger:** running since 17:30 on 12 Dec, also a background job of this session:
+  `pwsh tools/ctek-events.ps1 -Log logs/ctek-events.log`. It logs the ESP32's own readings, one
+  line per change, in place of the PC polling snapshots.
 - **Background jobs** started 2026-12-11, now all ended:
   - **LED watcher:** `pwsh tools/ctek-leds.ps1 -Watch -Every 60 -Log logs/ctek-leds.log` (one
     JSON reading per ~62 s).
@@ -89,56 +109,62 @@ file is the current state, the next steps, and how we work.
 
 ## Next steps
 
-1. **Judge the ferrites** once they're fitted:
-   - **When:** log the connection over the first ~2 hours of the next charge, Bulk and early
+1. **Judge the ferrites:** the log is running (see State).
+   - **Read:** `logs/ferrite-2026-12-12/summary.log` after ~19:30, for Bulk and early
      Absorption. Float can't show a difference.
-   - **How:** `bash logs/overnight/esp32-overnight.sh <hours> <folder>`. The script isn't in git,
-     since `logs/` is ignored.
+   - **The script:** `bash logs/overnight/esp32-overnight.sh <hours> <folder>`. It isn't in
+     git, since `logs/` is ignored.
    - **Compare with:** 64% loss (20:47–21:12) and 45% (21:13–22:25) on 11 Dec, without
      ferrites.
    - **Caveat:** a flatter or fuller battery changes the current, so note the battery's state.
 2. **Check the remaining LED positions when they light:**
-   - **Done on 12 Dec:** steps 5–7 were measured on eight Float snapshots and moved 1–2 px in
-     the layout.
-   - **Still estimated:** step 8 (Pulse) and the error light.
+   - **Since the move on 12 Dec:** all 14 positions come from discovery on 6 lit LEDs (power,
+     steps 1–3, car, AGM). The ESP32 and PC copies agree within 0.7 px.
+   - **Projected, not seen lit:** steps 4–8 and the error light. Float will show steps 4–7.
    - **How:** `pwsh tools/ctek-leds.ps1 -Image <snap> -Discover -Annotate check.png`.
-3. **Watch the PC reader's threshold:** `minPeak` is now 238.
-   - **Why 238:** it's midway between the brightest unlit glow overnight (the motorcycle light,
-     228, creeping up through the night) and the dimmest lit LED (step 7, 247).
+3. **Watch the PC reader's threshold:** `minPeak` is now 236 (set by `-Discover -SaveLayout`
+   at 17:29 on 12 Dec, in Bulk).
+   - **Why 236:** three-quarters of the way from the brightest unlit LED (motorcycle, 187) to
+     the dimmest lit one (253).
+   - **Check in Float:** step 7 hasn't been seen since the move. It read 247–251 before, and
+     the motorcycle glow crept up to 228 over a night.
    - **Don't raise it to 245:** that would miss step 7.
    - **If either margin closes:** the exposure needs changing, not the threshold.
 4. **Finish installing the new firmware:**
    1. **Done on 12 Dec:** flashed by USB, start-up log checked, bench tests and two OTA
       installs passed (see State).
    2. **Card done on 12 Dec:** the microSD card mounts after reseating (see State).
-   3. **Calibrate once the charger is back on the car:** the ESP32 is in the box with the
-      ferrites fitted.
-      - **When:** with the charger charging, ideally in Float (step 7 lit). Until then only power
-        and the mode LEDs are lit, which isn't enough.
-      - **How:** run `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`, or press
-        the page's **Find the LEDs** button.
-      - **At the same time:** start the ferrite connection log (step 1), since the first ~2 hours
-        of the charge are the ones that count.
-   4. **Check the result:**
+   3. **Calibrated in Bulk on 12 Dec** (see State). **Run it again in Float**, so brightness
+      tuning runs:
+      - **How:** `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`, or the
+        page's **Find the LEDs** button.
+      - **Preview first:** a GET runs it without saving.
+      - **When:** on 11 Dec, Float came ~4 h after Bulk began.
+   4. **Check the Float result:**
       - The circles land on the lit LEDs.
       - Step 7 shows `"lit":true` in the reply. Whether it has a spot shows in `"spot"`.
       - `brightness_tuning` says what tuning did, and `brightness_trials` and the chosen
         exposure make sense.
       - `/status` then shows step 7.
-   5. **Switch the PC over:**
-      - Run `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout` for the PC reader. It saves
-        discovery's own threshold, at most 240 unless the glow is high.
-      - Then log with `pwsh tools/ctek-events.ps1 -Log logs/ctek-events.log` instead of polling
-        snapshots.
-5. **Things to watch in the new firmware**, tested only on the bench so far:
-   - **`/events` over the lossy link:** keep-alives and reconnects. It streamed fine on the bench.
-   - **Discovery:** its runtime on the ESP32 with lit LEDs (it yields every outer loop for the
-     watchdog). A failed run on the bench took 82 ms.
+   5. **PC switched over on 12 Dec at 17:30:**
+      - **The PC's layout:** `tools/ctek-mxs5-layout.json` was rediscovered from a live
+        snapshot, and a live reading with it gave step 3 Bulk.
+      - **The event logger:** running.
+        - **Fixed:** it now gives up on a connection silent for 45 s. Before, it waited forever
+          on one that WiFi had killed. Tested against a fake silent feed.
+        - **Not yet tested:** catching up from `/history` after a real dropout.
+      - **Optional:** after the Float rerun, rediscover the PC layout too, so its threshold sees
+        step 7: `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout`.
+5. **Things to watch in the new firmware:**
+   - **`/events` over the lossy link:** keep-alives and reconnects. It streamed fine on the bench,
+     and the logger has followed it from the box since 17:30. Its warnings show any reconnects.
+   - **Discovery:** it worked in the box with 6 lit LEDs in 299 ms (after fix 4). Still to see:
+     Float, where steps 1–7 sit in one row of lit neighbours.
    - **The microSD card:** it mounts and writes, and `/statuslog` works. Still to see: long-term
      use (~40 KB per picture, one per change).
-   - **OTA over the lossy link:** it worked three times on the bench at −43 dBm (15–32 s). In the box during
-     heavy charging, a transfer can stall: the ESP32 gives up after 30 s with no data and
-     restarts on the old firmware.
+   - **OTA over the lossy link:** it worked three times on the bench at −43 dBm (15–32 s), and
+     once in the box during Bulk at −69 dBm (65 s). If a transfer stalls, the ESP32 gives up
+     after 30 s with no data and restarts on the old firmware.
    - **Reading changes on the bench:** with the reader near its threshold, the reading changed
      several times a second. Each change writes a picture to the card, so watch the card's use
      if that ever happens in the box.

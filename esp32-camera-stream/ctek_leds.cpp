@@ -125,6 +125,9 @@ static std::vector<Spot> findLitSpots(const Yuv422 &f, int satLevel, uint8_t bac
   heap_caps_free(stack);
 
   // A lit LED can break into fragments: merge spots closer than two separate LEDs could be.
+  // A fragment lies within one diameter of the main piece's centre. Two lit neighbours that
+  // don't touch are further apart than that: on 2026-12-12 their raw-frame cores were ~4.9 px
+  // in radius, 12.7 px apart, which the "+ 3" gap alone would have merged.
   for (bool merged = true; merged;) {
     merged = false;
     for (size_t i = 0; i < spots.size() && !merged; i++)
@@ -133,7 +136,7 @@ static std::vector<Spot> findLitSpots(const Yuv422 &f, int satLevel, uint8_t bac
         const Spot &b = spots[j];
         const float ra = std::sqrt(a.area / (float)M_PI), rb = std::sqrt(b.area / (float)M_PI);
         const float d = std::hypot(a.x - b.x, a.y - b.y);
-        if (d >= ra + rb + 3) continue;
+        if (d >= ra + rb + 3 || d >= 2 * std::max(ra, rb)) continue;
         const int area = a.area + b.area;
         a.x = (a.x * a.area + b.x * b.area) / area;
         a.y = (a.y * a.area + b.y * b.area) / area;

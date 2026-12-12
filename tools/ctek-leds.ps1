@@ -206,7 +206,9 @@ public class CtekLedDiscovery {
             spots.Add(s);
         }
         // A lit LED can break into fragments (JPEG blocks, a soft focus): merge spots closer
-        // together than their sizes allow for two separate LEDs.
+        // together than their sizes allow for two separate LEDs. A fragment lies within one
+        // diameter of the main piece's centre; two lit neighbours that don't touch are further
+        // apart (as in the ESP32 firmware, where the "+ 3" gap alone merged neighbours).
         for (bool merged = true; merged; ) {
             merged = false;
             for (int i = 0; i < spots.Count && !merged; i++)
@@ -214,7 +216,7 @@ public class CtekLedDiscovery {
                     Spot a = spots[i], b = spots[j];
                     double ra = Math.Sqrt(a.Area / Math.PI), rb = Math.Sqrt(b.Area / Math.PI);
                     double d = Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
-                    if (d >= ra + rb + 3) continue;
+                    if (d >= ra + rb + 3 || d >= 2 * Math.Max(ra, rb)) continue;
                     int area = a.Area + b.Area;
                     a.X = (a.X * a.Area + b.X * b.Area) / area; a.Y = (a.Y * a.Area + b.Y * b.Area) / area;
                     if (b.Area > a.Area) { a.Colour = b.Colour; a.GreenRatio = b.GreenRatio; }
