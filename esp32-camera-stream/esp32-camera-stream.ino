@@ -34,6 +34,7 @@
 #include <esp_camera.h>
 #include <esp_heap_caps.h>
 #include <esp_jpeg_enc.h>
+#include <esp_ota_ops.h>
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
 #include <time.h>
@@ -465,19 +466,23 @@ static void sdAppend(const char *path, const char *line) {
 }
 
 // Saves a JPEG to the card as /ctek/snaps/YYYYMMDD-HHMMSS.jpg (or up<uptime>.jpg before the
-// clock is set). Returns the file name, or "" if not saved.
+// clock is set), adding -2, -3, ... if that name is taken: two changes in one second, or the up
+// names again after a restart. Returns the file name, or "" if not saved.
 static String saveSnapshot(const Frame &frame) {
   if (!sdOk) return String();
-  char name[40];
+  char base[32], name[40];
   const time_t now = time(nullptr);
   if (clockSet()) {
     struct tm tm;
     localtime_r(&now, &tm);
-    strftime(name, sizeof name, "%Y%m%d-%H%M%S.jpg", &tm);
+    strftime(base, sizeof base, "%Y%m%d-%H%M%S", &tm);
   } else {
-    snprintf(name, sizeof name, "up%08u.jpg", (unsigned)(millis() / 1000));
+    snprintf(base, sizeof base, "up%08u", (unsigned)(millis() / 1000));
   }
   std::lock_guard<std::mutex> lock(sdMutex);
+  snprintf(name, sizeof name, "%s.jpg", base);
+  for (int k = 2; k < 1000 && SD_MMC.exists(String(SNAPS_DIR) + "/" + name); k++)
+    snprintf(name, sizeof name, "%s-%d.jpg", base, k);
   File f = SD_MMC.open(String(SNAPS_DIR) + "/" + name, FILE_WRITE);
   if (!f) return String();
   const bool ok = f.write(frame.data, frame.len) == frame.len;
@@ -1137,6 +1142,9 @@ static void handleCalibrate(WiFiClient &c, const String &ip, bool save) {
 }
 
 // Installs a firmware image sent as the request body. The key must match OTA_KEY in secrets.h.
+// The whole image goes into PSRAM first and is written to flash only once it's all here: each
+// flash erase locks out PSRAM, where the core keeps WiFi and network buffers, and receiving while
+// writing stalled every transfer on 2026-12-12 (37 KB and 129 KB of 1.3 MB arrived, then nothing).
 static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
 #ifndef OTA_KEY
   sendError(c, 501, "Updates over WiFi are off: no OTA_KEY in secrets.h");
@@ -1150,39 +1158,60 @@ static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
     sendError(c, 411, "Send the firmware as the body, with a Content-Length");
     return;
   }
-  LOG("%s firmware update: receiving %u bytes", ip.c_str(), (unsigned)req.contentLength);
+  const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
+  if (!target || req.contentLength > target->size) {
+    sendError(c, 413, "Firmware too big for the update partition");
+    return;
+  }
+  const size_t size = req.contentLength;
+  LOG("%s firmware update: receiving %u bytes", ip.c_str(), (unsigned)size);
   otaInProgress = true;
   ledCond.notify_all();      // let /events feeds close
   frameCond.notify_all();
   delay(500);                // the capture task finishes its frame (grab + encode < 200 ms) and idles
-  esp_camera_deinit();       // no camera DMA into PSRAM while flash is being written
-  bool ok = Update.begin(req.contentLength);
-  size_t left = req.contentLength;
-  static uint8_t buf[4096];
-  uint32_t lastData = millis();
-  while (ok && left > 0 && millis() - lastData < 30000) {
+  esp_camera_deinit();       // frees its PSRAM, and no camera DMA while flash is being written
+  uint8_t *image = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+  const char *error = image ? nullptr : "not enough PSRAM for the image";
+  size_t got = 0;
+  const uint32_t t0 = millis();
+  uint32_t lastData = t0;
+  while (image && got < size && millis() - lastData < 30000) {
     int avail = c.available();
     if (avail <= 0) {
       if (!c.connected()) break;
-      delay(5);
+      delay(1);
       continue;
     }
-    int n = c.read(buf, std::min({left, sizeof buf, (size_t)avail}));
-    if (n <= 0) continue;
-    if (Update.write(buf, n) != (size_t)n) ok = false;
-    left -= n;
+    int n = c.read(image + got, std::min(size - got, (size_t)avail));
+    if (n <= 0) {
+      delay(1);
+      continue;
+    }
+    got += n;
     lastData = millis();
   }
-  ok = ok && left == 0 && Update.end(true);
-  if (ok) {
+  const uint32_t t1 = millis();
+  if (!error && got < size) error = c.connected() ? "no data for 30 s" : "connection closed";
+  if (!error) {
+    LOG("Firmware update: %u bytes received in %.1f s; writing to flash", (unsigned)size, (t1 - t0) / 1000.0);
+    if (!Update.begin(size)) error = Update.errorString();
+    for (size_t done = 0; !error && done < size; done += 4096) {
+      const size_t n = std::min(size - done, (size_t)4096);
+      if (Update.write(image + done, n) != n) error = Update.errorString();
+      delay(1);
+    }
+    if (!error && !Update.end(true)) error = Update.errorString();  // checks the image, sets it to boot
+  }
+  heap_caps_free(image);
+  if (!error) {
     static const char msg[] = "Firmware installed; restarting\n";
     sendResponse(c, 200, "text/plain; charset=utf-8", msg, sizeof msg - 1);
-    LOG("Firmware update installed; restarting");
+    LOG("Firmware update installed (flash written in %.1f s); restarting", (millis() - t1) / 1000.0);
   } else {
-    Update.abort();
-    char msg[120];
-    snprintf(msg, sizeof msg, "Update failed (%s, %u bytes not received); restarting with the old firmware",
-             Update.errorString(), (unsigned)left);
+    Update.abort();  // after reading errorString(), which abort() would overwrite with "Aborted"
+    char msg[160];
+    snprintf(msg, sizeof msg, "Update failed (%s; %u of %u bytes received); restarting with the old firmware", error,
+             (unsigned)got, (unsigned)size);
     sendError(c, 500, msg);
     LOG("%s", msg);
   }

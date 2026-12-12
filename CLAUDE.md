@@ -18,23 +18,40 @@ file is the current state, the next steps, and how we work.
   - **SSH:** `ssh -i ~/.ssh/ctek-pi_claude claude@ctek-pi` (key only, passwordless sudo).
   - **Boot:** ~3 min to the stream.
 
-## State on the morning of 2026-12-12
+## State on 2026-12-12 at ~16:30
 
 - **Git:**
-  - **Pushed:** main = origin/main = `a846522`: the step 7 fix in the firmware and
-    `tools/ctek-leds.ps1`, the new layout, and docs.
-  - **Not yet committed:** the overnight WiFi results in the README and this file.
-- **ESP32 firmware:** still runs the **older firmware**: stream, snapshot, `/` page, green-gain fix,
-  USB serial test commands. The **new firmware** (`581f0cc` plus the 12 Dec step 7 fix) has
-  **never run on the device**:
+  - **Pushed:** main = origin/main = `6b83fd0`: the overnight WiFi results.
+  - **Not yet committed:** the three firmware fixes below, `tools/esp32-serial.py`, the README
+    and this file.
+- **ESP32 firmware:** the **new firmware** runs on the device. It was flashed by USB at ~16:00
+  on 12 Dec, then installed three times over WiFi, the last time with fix 3.
   - **What it adds:** on-device LED reader, `/status`, `/events`, `/history`, `/calibrate`
     discovery with brightness tuning, microSD logging, OTA `/update`.
-  - **Installing it:** the first install must be **by USB**; after that `tools/esp32-ota.ps1`
-    installs over WiFi.
+  - **Fix 1, OTA:** the first two WiFi installs stalled after 37 KB and 129 KB of 1.3 MB.
+    `handleUpdate` now receives the whole image into PSRAM before writing flash: 14 s to
+    receive, 3 s to write. Details are in README "How the firmware works".
+  - **Fix 2, discovery's reply:** a failed discovery printed uninitialised positions (`-nan`),
+    which broke the page's JSON parse. `Layout`'s `x`/`y` now start at zero.
+  - **Bench tests passed:** `/status`, `/layout`, `/history`, `/events`, `/`, `/live`,
+    `/snapshot.jpg`, GET `/calibrate` (82 ms for a failed run), OTA twice, and no resets.
+  - **Fix 3, picture names:** a second change in the same second overwrote the first picture,
+    and the `up…` names, used until the clock is set, were reused after each reset. Names now
+    get `-2`, `-3` when taken. Tested: `up00000001-2.jpg` after a reset.
+  - **microSD card:** at first none was found (`send_op_cond ... 0x107`). The user took it out,
+    reformatted it FAT on the PC and put it back. Now it mounts (`960 MB card`), and `/log`,
+    `/snaps` and `/snaps/<name>` work.
+    - **Not yet seen:** `/statuslog`. Its first line comes after 10 minutes of uptime, and there
+      had been a restart every few minutes.
+  - **Where it is:** on this PC's USB (COM3), not yet back in the box.
+  - **On the bench** the reader shows made-up LEDs: under auto exposure the carpet peaks at
+    190–237, against the default threshold of 234. Discovery in the box fixes the exposure.
+- **Fitted on 12 Dec** (the user): the ferrites, and the ESP32 moved as far from the charger as
+  the box allows.
 - **Charger:** charging the car, program car + AGM.
   - **11 Dec:** step 3 (Bulk) at ~20:45, then step 4 (Absorption) from ~20:50.
   - **12 Dec:** step 5 (Analyse) at ~00:45 for ~3 min, then step 7 (Float) from 00:48. Still
-    Float at 07:55.
+    Float at 10:11, the last reading before the ESP32 came indoors.
   - **Step 7 is a yellow-green LED** that reads only 247–251 on camera; the orange LEDs saturate
     at 250–255. See README "The MXS 5.0's lights".
 - **WiFi in the box:** bad while charging hard. The router hears the ESP32 at −64 dBm, so it's
@@ -46,16 +63,20 @@ file is the current state, the next steps, and how we work.
     - 0.4% for the rest of Absorption and 0.8% over 8 h of Float.
   - **Two blips in Float:** a ~90 s outage at 03:00:35, and ~200 ms median replies at
     08:09–08:29. The causes are unknown.
-  - **Fixes planned:** the user will fit clip-on ferrites: a 13 mm one on the ESP32's USB-C cable
-    (17 AWG, ~4.5–5 mm) with 3 turns near the board, others on the charger's leads. README
-    "WiFi in the box" lists the full set of fixes.
+  - **Ferrites:** a 13 mm one on the ESP32's USB-C cable (17 AWG, ~4.5–5 mm) with 3 turns near
+    the board, others on the charger's leads. Fitted on 12 Dec, not yet judged. README "WiFi in
+    the box" lists the full set of fixes.
 - **Pi:** shut down (`shutdown -h`) on 2026-12-11; it needs a power cycle to start.
-- **Background jobs** started 2026-12-11; they stop if that session ends:
+- **Background jobs** started 2026-12-11, now all ended:
   - **LED watcher:** `pwsh tools/ctek-leds.ps1 -Watch -Every 60 -Log logs/ctek-leds.log` (one
     JSON reading per ~62 s).
     - **Restarted:** ~08:05 on 12 Dec with the new layout. Readings before that used threshold
       235 and the old step 5–7 positions.
     - **Up to 07:55:** 599 readings, none failed.
+    - **Stopped at 16:44 on 12 Dec.**
+      - **Last charger reading:** 10:11:17, still Float, car + AGM.
+      - **After that:** 118 failed readings while the ESP32 was unplugged, then readings of the
+        bench from 15:57. Ignore those.
   - **Connection log:** `logs/overnight/esp32-overnight.sh`, finished at 08:49 on 12 Dec.
     `logs/overnight/summary.log` has 10-minute loss and latency, `pings.log` every ping, and
     `snaps/` a snapshot every 10 min. An earlier short log is in `logs/esp32-ping-2026-12-11-2047.log`.
@@ -82,36 +103,38 @@ file is the current state, the next steps, and how we work.
      228, creeping up through the night) and the dimmest lit LED (step 7, 247).
    - **Don't raise it to 245:** that would miss step 7.
    - **If either margin closes:** the exposure needs changing, not the threshold.
-4. **Install the new firmware** when the user brings the ESP32 indoors:
-   1. **Flash by USB:** see README "Building and flashing", or compile with `--build-path` and
-      `upload -p COM3`.
-   2. **Check the serial log:** `microSD: ... MB card`, `LED layout: built-in default`, `Ready on
-      http://ctek-esp32:8000/`.
-   3. **Bench tests**, while the charger isn't visible: `/status`, `/snapshot.jpg`, `/log`,
-      `/snaps`, `/statuslog`, the `/` page, and an OTA round trip (`pwsh tools/esp32-ota.ps1`).
-      Discovery can't be tested on the bench: it needs lit charger LEDs.
-   4. **Reinstall in the box:** the user fits the ferrites. Then, **with the charger charging,
+4. **Finish installing the new firmware:**
+   1. **Done on 12 Dec:** flashed by USB, start-up log checked, bench tests and two OTA
+      installs passed (see State).
+   2. **Card done on 12 Dec:** the microSD card mounts after reseating (see State).
+   3. **Reinstall in the box:** the ferrites are already fitted. Then, **with the charger charging,
       ideally in Float (step 7 lit)**, run
       `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`, or press the page's
       **Find the LEDs** button. Unplugging the ESP32 doesn't touch the charger's power, so it
       should still be in Float.
-   5. **Check the result:**
+   4. **Check the result:**
       - The circles land on the lit LEDs.
       - Step 7 shows `"lit":true` in the reply. Whether it has a spot shows in `"spot"`.
       - `brightness_tuning` says what tuning did, and `brightness_trials` and the chosen
         exposure make sense.
       - `/status` then shows step 7.
-   6. **Switch the PC over:**
+   5. **Switch the PC over:**
       - Run `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout` for the PC reader. It saves
         discovery's own threshold, at most 240 unless the glow is high.
       - Then log with `pwsh tools/ctek-events.ps1 -Log logs/ctek-events.log` instead of polling
         snapshots.
-5. **Things to watch in the new firmware**, since it's untested on hardware:
-   - **`/events` over the lossy link:** keep-alives and reconnects.
-   - **Discovery:** its runtime on the ESP32 (it yields every outer loop for the watchdog).
-   - **The microSD card:** writes, and the mount on the Freenove pins CLK 39, CMD 38, D0 40 in
-     1-bit mode.
-   - **OTA:** it deinitialises the camera, then restarts.
+5. **Things to watch in the new firmware**, tested only on the bench so far:
+   - **`/events` over the lossy link:** keep-alives and reconnects. It streamed fine on the bench.
+   - **Discovery:** its runtime on the ESP32 with lit LEDs (it yields every outer loop for the
+     watchdog). A failed run on the bench took 82 ms.
+   - **The microSD card:** it mounts and writes on the bench. Still to see: `/statuslog`, and
+     long-term use (~40 KB per picture, one per change).
+   - **OTA over the lossy link:** it worked three times on the bench at −43 dBm (15–32 s). In the box during
+     heavy charging, a transfer can stall: the ESP32 gives up after 30 s with no data and
+     restarts on the old firmware.
+   - **Reading changes on the bench:** with the reader near its threshold, the reading changed
+     several times a second. Each change writes a picture to the card, so watch the card's use
+     if that ever happens in the box.
    - **Step 7's dim light** (fixed 12 Dec; tested offline only):
      - **The problem:** step 7 reads 247–251, just above discovery's spot level of 245.
      - **The fix:**
@@ -162,6 +185,8 @@ file is the current state, the next steps, and how we work.
 - **Serial:** pyserial is in the uv `mpremote` tool's Python
   (`C:\Users\nicho\AppData\Roaming\uv\tools\mpremote\Scripts\python.exe`; set
   `PYTHONIOENCODING=utf-8`). Open COM3 with DTR and RTS low, or the ESP32 resets.
+  `tools/esp32-serial.py [--reset] SECONDS [COMMAND ...]` does this; `--reset` catches the
+  start-up log.
 - **Windows `ping`:** reports success on "Destination host unreachable"; check for `TTL=`.
 - **Pi:**
   - **Before camera tests, `apt` or `daemon-reload`:** stop `pi-camera-stream` first, or the

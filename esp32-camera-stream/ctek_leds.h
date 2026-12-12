@@ -30,7 +30,7 @@ struct Yuv422 {
 
 struct Layout {
   uint32_t version = 2;
-  float x[kLeds], y[kLeds];
+  float x[kLeds] = {}, y[kLeds] = {};  // zero until set, so a failed discovery reports valid JSON
   float pitch = 12.4f;        // LED spacing in pixels
   uint8_t threshold = 235;    // peak luma for "lit"
   uint8_t radius = 3;         // pixels around each position to search for the peak

@@ -270,8 +270,8 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
 | http://ctek-esp32:8000/snapshot.jpg | A fresh single frame as a JPEG |
 
-The charger page and the JSON endpoints come with the firmware written on 2026-12-11, which
-hasn't been installed yet: until then the ESP32 serves only the stream, snapshot and page.
+The charger page and the JSON endpoints came with the firmware written on 2026-12-11, installed
+on 2026-12-12 (by USB, then twice over WiFi).
 
 `ctek-esp32.lan` (the router's DNS, from the DHCP hostname) and `ctek-esp32.local` (mDNS) also work.
 
@@ -288,6 +288,13 @@ hasn't been installed yet: until then the ESP32 serves only the stream, snapshot
   D0–D7 = 11, 9, 8, 10, 12, 18, 17, 16, VSYNC 6, HREF 7, PCLK 13 (no power-down or reset pin).
 - **microSD card:** 1 GB, in the board's slot (SD/MMC 1-bit mode: CLK 39, CMD 38, D0 40, as in
   Freenove's example). It must be FAT-formatted; the firmware never formats it.
+  - **On 2026-12-12:** the first start-ups of the new firmware found no card. The log showed
+    `sdmmc_init_ocr: send_op_cond (1) returned 0x107`, a timeout, which is what an empty slot
+    gives.
+  - **After reseating:** the card was taken out, checked and reformatted FAT on the PC, and put
+    back. Then it mounted (`microSD: 960 MB card`), and `/log`, `/snaps` and `/snaps/<name>`
+    worked.
+  - **Checked only at start-up:** a card fitted later needs a restart.
 - **USB:** use the port wired to the CH343 USB-serial chip. Windows shows it as
   "USB-Enhanced-SERIAL CH343 (COM3)". Flashing and the serial log both go through it.
 - **Network:** MAC `28:84:85:25:42:98`. It gets its address by DHCP (first seen at
@@ -308,8 +315,19 @@ hasn't been installed yet: until then the ESP32 serves only the stream, snapshot
   hold up the others. This is the same design as the Pi script.
 - **Settings kept in flash:** the LED layout found by `/calibrate` (positions, threshold,
   exposure) is stored in NVS (namespace `ctek`), so it survives restarts and firmware updates.
+- **Updates over WiFi** (`/update`): the firmware receives the whole image into PSRAM, then
+  writes it to flash. For 1.3 MB on 2026-12-12 that was 14 s receiving and 3 s writing.
+  - **Why not write as it arrives:** each flash erase locks out PSRAM, where the core keeps WiFi
+    and network buffers (`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`).
+  - **What happened when it did:** every transfer stalled. Only 37 KB or 129 KB of 1.3 MB
+    arrived before 30 s with no data, though 1400-byte pings got through with no loss.
 - **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
-  that moment in `/ctek/snaps/` (named by date and time). Every 10 minutes a status line goes to
+  that moment in `/ctek/snaps/`.
+  - **Picture names:** date and time, or `up<seconds since start>` until the clock is set.
+  - **When the name is taken:** `-2`, `-3` and so on are added. That happens with two changes in
+    one second, or with the `up` names after a reset that clears the clock.
+  - **Clock after a reset:** a reset by the EN pin or USB clears it; a software restart, such as
+    after an update, keeps it. Every 10 minutes a status line goes to
   `/ctek/status.jsonl`. So nothing is lost while WiFi is down, and the record outlives restarts
   (the in-memory `/history` keeps only the last 100). Pictures are ~15–30 KB, and the card holds
   tens of thousands. Without a readable card the firmware carries on without it.
