@@ -602,6 +602,12 @@ static void litUnlitPeaks(const ctek::Discovery &d, int &litMin, int &unlitMax) 
 // Only when step 7 is lit: it's the dimmest LED (yellow-green, unsaturated under auto exposure),
 // and at a shorter exposure its brightness relative to the others is unknown until measured. Tuned
 // without it, the threshold could land above it, and Float would read as step 6.
+//
+// The LEDs are pulsed, so a short exposure catches a varying share of each pulse: each exposure
+// is judged on several frames, by the dimmest lit and brightest unlit reading among them. Judged on
+// one frame on 2026-12-12, 64 lines was chosen, and step 7 then read 114-204 against a threshold of
+// 137, flipping between lit and blinking every few seconds.
+static const int kTrialFrames = 8;
 struct ExposureTrial {
   uint16_t exposure;
   int litMin, unlitMax;
@@ -634,9 +640,14 @@ static void tuneExposure(ctek::Discovery &d) {
     trial.exposure = e;
     applyExposure(trial);
     delay(350);        // a new exposure applies from the next frame; skip a couple
-    if (!grabRawFrame()) break;
-    int lit, unlit;
-    litUnlitPeaks(d, lit, unlit);
+    int lit = 999, unlit = 0, frames = 0;
+    for (; frames < kTrialFrames && grabRawFrame(); frames++) {
+      int l, u;
+      litUnlitPeaks(d, l, u);
+      lit = std::min(lit, l);
+      unlit = std::max(unlit, u);
+    }
+    if (frames < kTrialFrames) break;
     exposureTrials[exposureTrialCount++] = {e, lit, unlit};
     if (lit >= 150 && lit - unlit > bestMargin + 10) {
       bestMargin = lit - unlit;

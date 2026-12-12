@@ -530,11 +530,14 @@ gives every light's state and peak brightness.
   3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
      within 3 pixels. A light counts as lit if that peak is at least `minPeak`, and at least 80
      above the picture's median.
-- **Now 236:** set by `-Discover -SaveLayout` at 17:29 on 12 Dec, in Bulk, after the camera
-  moved.
-  - **How:** three-quarters of the way from the brightest unlit light (motorcycle, 187) to the
-    dimmest lit one (253).
-  - **Not yet seen:** step 7 since the move. It read 247–251 before.
+- **Now 174, copied from the ESP32** at 20:46 on 12 Dec, along with its positions.
+  - **Why copied:** brightness tuning set the ESP32 to a fixed exposure of 128 lines, so
+    snapshots no longer saturate the LEDs. At that exposure, step 7 reads 192–241 and the
+    brightest unlit light up to 134.
+  - **Don't use `-Discover -SaveLayout` at a fixed exposure:** discovery expects auto exposure.
+    On such a snapshot it picked 215, only 5 below step 7.
+- **From 17:29 to 20:46 on 12 Dec, 236:** set by `-Discover -SaveLayout` in Bulk, under auto
+  exposure, after the camera moved.
 - **Before that, 238:** it sat midway between the extremes seen overnight on 11–12 Dec, with
   the camera's old position.
   - **Lit lights:** the others saturate, the green power light included, reading 250–255.
@@ -618,7 +621,14 @@ from whichever LEDs are lit. It's in the ESP32 firmware (`/calibrate`, `cal`) an
 
    The tuning itself:
    1. **Try fixed exposures:** 4, 8 … 512 lines at the sensor's default gain. At each, measure
-      the dimmest lit LED and the brightest unlit position.
+      the dimmest lit LED and the brightest unlit position, over 8 frames, keeping the worst of
+      each.
+      - **Why 8 frames:** the charger's LEDs are pulsed, and a short exposure catches a varying
+        share of each pulse. At 4–32 lines even lit LEDs read black (12–15).
+      - **What one frame did on 2026-12-12:** it chose 64 lines, where step 7 then read 114–204
+        against a threshold of 137. In 44 minutes there were 521 spurious changes.
+      - **With 8 frames:** it chose 128 lines. Step 7 then read 192–241 against 174 over a
+        minute, with no spurious changes. It takes ~13 s.
    2. **Choose:** keep the exposure that separates them best, if it beats auto exposure by at
       least 10 and lit LEDs still read 150 or more. Otherwise stay on auto exposure.
    3. **Set the threshold:** 60% of the way from unlit to lit at that exposure.

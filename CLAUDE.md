@@ -27,7 +27,7 @@ file is the current state, the next steps, and how we work.
 ## State on 2026-12-12 at ~19:40
 
 - **Git:**
-  - **Pushed:** main = origin/main = `d7ffad3`: the CYD display and these notes, on top of
+  - **Pushed:** main = origin/main = `4ad689f`: the CYD display with stage times, on top of
     fixes 1–4 below, the new PC layout, the event logger's watchdog, and docs.
   - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
     then main was force-pushed.
@@ -35,11 +35,8 @@ file is the current state, the next steps, and how we work.
       longer exist. For example, `9ab9d80` is now `5a28e5e`.
     - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
       origin/main.
-  - **Not yet committed:**
-    - **The CYD's latest changes:** stage times, the next-stage estimate, and the split into
-      `ctek_client.py`, `ctek_board.py` and `ctek_stages.py`.
-    - **`deploy.ps1`'s retry.**
-    - **The README and this file.**
+  - **Not yet committed:** fix 5 (brightness tuning), the PC layout copied from the ESP32, the
+    README and this file.
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Stage times** (the user's layout):
@@ -117,7 +114,23 @@ file is the current state, the next steps, and how we work.
       (motorcycle) and lit ones 254.
     - **Checked:** the circles land on the LEDs, and `/status` reads step 3, Bulk, car + AGM,
       power on.
-    - **Brightness tuning was skipped,** since step 7 isn't lit. Run it again in Float.
+    - **Brightness tuning was skipped,** since step 7 isn't lit.
+  - **Recalibrated in Float, with brightness tuning:**
+    - **20:02, first try:** 10 lit LEDs matched, fit error 1.2 px. Tuning chose a fixed
+      exposure of 64 lines, threshold 137.
+    - **What went wrong:** the LEDs are pulsed, and at 64 lines step 7 read 114–204. The
+      reading flipped between lit and blinking: 521 spurious changes and 557 pictures (9 MB)
+      by 20:46.
+  - **Fix 5, tuning on 8 frames:** each trial exposure is now judged on 8 frames, by the
+    dimmest lit and brightest unlit reading. It was one frame, which could catch step 7 at a
+    good moment. Tuning now takes ~13 s.
+  - **20:46:25, saved:** exposure 128 lines, gain 0x14, threshold 174.
+    - **The trials:** at 64 lines step 7 fell to 132, under the 150 floor. At 128, lit LEDs
+      read at least 212 and unlit ones at most 117.
+    - **Over a minute after saving:** one reading only (Float). Step 7 read 192–241, and the
+      brightest unlit LED (motorcycle) up to 134. No spurious change logged by 20:48.
+    - **The tightest margin:** step 7's 18 points. The 8 frames saw 212 at worst, but a minute
+      of sampling saw 192.
 - **Changed on 12 Dec** (the user):
   - **Ferrites:** fitted.
   - **The ESP32:** moved as far from the charger as the box allows.
@@ -194,34 +207,33 @@ file is the current state, the next steps, and how we work.
    - **A fair test of loss:** the first 2 h of a charge from a flatter battery, after the car
      has been used. 12 Dec's charge started from a battery that was full that morning.
 2. **Check the remaining LED positions when they light:**
-   - **Since the move on 12 Dec:** all 14 positions come from discovery on 6 lit LEDs (power,
-     steps 1–3, car, AGM). The ESP32 and PC copies agree within 0.7 px.
-   - **Projected, not seen lit:** steps 4–8 and the error light. Float will show steps 4–7.
+   - **Since the move on 12 Dec:** all 14 positions come from discovery in Float on 10 lit LEDs
+     (power, steps 1–7, car, AGM), fit error 1.2 px.
+   - **Projected, not seen lit:** step 8 (Pulse) and the error light.
    - **How:** `pwsh tools/ctek-leds.ps1 -Image <snap> -Discover -Annotate check.png`.
-3. **Watch the PC reader's threshold:** `minPeak` is now 236 (set by `-Discover -SaveLayout`
-   at 17:29 on 12 Dec, in Bulk).
-   - **Why 236:** three-quarters of the way from the brightest unlit LED (motorcycle, 187) to
-     the dimmest lit one (253).
-   - **Check in Float:** step 7 hasn't been seen since the move. It read 247–251 before, and
-     the motorcycle glow crept up to 228 over a night.
-   - **Don't raise it to 245:** that would miss step 7.
-   - **If either margin closes:** the exposure needs changing, not the threshold.
+3. **Watch the thresholds at the fixed exposure** (128 lines since 20:46 on 12 Dec):
+   - **Both readers use 174:** the ESP32's threshold. `tools/ctek-mxs5-layout.json` is a copy
+     of the ESP32's layout.
+   - **Why a copy:** the snapshots now come at the fixed exposure, where LEDs don't saturate.
+     PC discovery expects auto exposure, and on one of these snapshots it picked 215, only 5
+     below step 7.
+   - **The margins:** step 7, the dimmest lit LED, read 192–241. The motorcycle glow, the
+     brightest unlit, read up to 134, and crept up over a night before the move.
+   - **If spurious changes appear in `logs/ctek-events.log`:** run Find the LEDs again in Float.
+     If that doesn't help, take more frames per trial or lower the 60% threshold point.
+   - **Don't re-run `-Discover -SaveLayout` on the PC:** it would replace the copy with a
+     threshold meant for auto exposure.
 4. **Finish installing the new firmware:**
    1. **Done on 12 Dec:** flashed by USB, start-up log checked, bench tests and two OTA
       installs passed (see State).
    2. **Card done on 12 Dec:** the microSD card mounts after reseating (see State).
-   3. **Calibrated in Bulk on 12 Dec** (see State). **Run it again in Float**, so brightness
-      tuning runs:
-      - **How:** `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`, or the
-        page's **Find the LEDs** button.
-      - **Preview first:** a GET runs it without saving.
-      - **When:** on 11 Dec, Float came ~4 h after Bulk began.
-   4. **Check the Float result:**
-      - The circles land on the lit LEDs.
-      - Step 7 shows `"lit":true` in the reply. Whether it has a spot shows in `"spot"`.
-      - `brightness_tuning` says what tuning did, and `brightness_trials` and the chosen
-        exposure make sense.
-      - `/status` then shows step 7.
+   3. **Calibrated in Float on 12 Dec at 20:46,** with fix 5 (see State).
+      - **How, next time:** `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`,
+        or the page's **Find the LEDs** button. A GET previews it without saving.
+      - **Check afterwards:** sample `/status` for a minute and watch the event log for
+        spurious changes. The reply's single snapshot can't show flicker.
+   4. **Checked on 12 Dec:** the circles land on all 10 lit LEDs, step 7 included, and
+      `/status` and the PC reader both read step 7 Float.
    5. **PC switched over on 12 Dec at 17:30:**
       - **The PC's layout:** `tools/ctek-mxs5-layout.json` was rediscovered from a live
         snapshot, and a live reading with it gave step 3 Bulk.
@@ -229,13 +241,12 @@ file is the current state, the next steps, and how we work.
         - **Fixed:** it now gives up on a connection silent for 45 s. Before, it waited forever
           on one that WiFi had killed. Tested against a fake silent feed.
         - **Not yet tested:** catching up from `/history` after a real dropout.
-      - **Optional:** after the Float rerun, rediscover the PC layout too, so its threshold sees
-        step 7: `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout`.
+      - **The PC's layout since 20:46:** a copy of the ESP32's, with its threshold (see step 3).
 5. **Things to watch in the new firmware:**
    - **`/events` over the lossy link:** keep-alives and reconnects. It streamed fine on the bench,
      and the logger has followed it from the box since 17:30. Its warnings show any reconnects.
-   - **Discovery:** it worked in the box with 6 lit LEDs in 299 ms (after fix 4). Still to see:
-     Float, where steps 1–7 sit in one row of lit neighbours.
+   - **Discovery:** it worked in the box with 6 lit LEDs in Bulk (299 ms), and with 10 in Float,
+     where steps 1–7 sit in one row of lit neighbours (967 ms, plus ~13 s of tuning).
    - **The microSD card:** it mounts and writes, and `/statuslog` works. Still to see: long-term
      use (~40 KB per picture, one per change).
    - **OTA over the lossy link:** it worked three times on the bench at −43 dBm (15–32 s), and
