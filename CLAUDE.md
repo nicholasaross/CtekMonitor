@@ -24,20 +24,52 @@ file is the current state, the next steps, and how we work.
   - **Shared with RailInfo:** `boards.py` and `lib/` are RailInfo's `clients/cyd` files,
     unchanged, so both clients live on the board. Ours are prefixed `ctek_`, plus `/ctek/`.
 
-## State on 2026-12-12 at ~18:20
+## State on 2026-12-12 at ~19:40
 
 - **Git:**
-  - **Pushed:** main = origin/main = `5979e63`: the CYD display, on top of fixes 1–4 below, the
-    new PC layout, the event logger's watchdog, and docs.
+  - **Pushed:** main = origin/main = `d7ffad3`: the CYD display and these notes, on top of
+    fixes 1–4 below, the new PC layout, the event logger's watchdog, and docs.
   - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
     then main was force-pushed.
     - **Hashes:** all but the first two commits changed, so hashes quoted from before then no
       longer exist. For example, `9ab9d80` is now `5a28e5e`.
     - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
       origin/main.
-  - **Not yet committed:** this file.
+  - **Not yet committed:**
+    - **The CYD's latest changes:** stage times, the next-stage estimate, and the split into
+      `ctek_client.py`, `ctek_board.py` and `ctek_stages.py`.
+    - **`deploy.ps1`'s retry.**
+    - **The README and this file.**
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
+  - **Stage times** (the user's layout):
+    - **Right-hand columns, both views:** when each stage of this charge began, from
+      `/history`: the newest four zoomed, up to eight in the whole view.
+    - **WiFi strength:** in green, right of the big stage text.
+    - **The whole view:** `Power on`, with `Error` in red beside it only while the error light
+      is lit.
+  - **Next-stage estimate, installed ~19:35 on 12 Dec** (the user chose "based on previous
+    observations"):
+    - **The figure:** the current stage's start plus the median duration of that step, shown
+      as a last grey cell. It turns to `due` once passed.
+    - **What it draws on:** seeds from the PC's logs (Bulk 15, Absorption 235, Analyse 3 min),
+      plus what the CYD learns into `/ctek/learned.json`.
+    - **Showing now:** `3 by 17:26  4 17:32  5 ~21:27`.
+    - **Fixed on 12 Dec, after the user's look at the panel:**
+      - **The "~":** it showed as a box, since the font has no "~". `ctek_board.py`'s `_Font`
+        adds one.
+      - **Alignment:** stage numbers now line up down each column, and so do the times.
+      - **The user confirmed both on the panel on 12 Dec.**
+  - **Memory (no PSRAM):** `OSError: WiFi Out of Memory` at start-up, fixed 12 Dec.
+    - **The cause:** the Python heap starts at 56 KB and grows in 56 KB steps into the WiFi
+      driver's memory, and never gives it back.
+    - **The fix:** start the WiFi driver first, split the code into three modules, and give the
+      screen one 12 KB buffer.
+    - **Now:** the heap grows once (to 112 KB), and WiFi keeps ~32 KB.
+    - **Watching it:** the serial log's `wifi-mem` shows the WiFi driver's free memory. If code
+      grows again, check it.
+    - **The next step if it runs short:** precompile with `mpy-cross`, a PyPI download that
+      needs the user's approval.
   - **Live:** it read step 4 Absorption, `01111100000110`, the same as the ESP32 gave the PC at
     the same moment.
   - **Also tested:**
@@ -237,6 +269,16 @@ file is the current state, the next steps, and how we work.
    - **Taps work:** the user switched views by tapping during the first live run. Each press is
      logged over USB as `press:`, with BOOT or the touch pressure.
    - **Step 8 and the error light:** never seen lit for real. The demo readings draw them.
+   - **Stage times at a real stage change:** so far seen only from boot and in the demo.
+     - **What to check:** at 5 (Analyse) and then 7 (Float), the new time appears without "by",
+       and `/history` gives the same time.
+     - **Over USB:** the serial log prints `history: N changes, stages [...]`.
+   - **The estimate's first real test:** this charge's Absorption (from 17:32:47) is estimated
+     to end ~21:27.
+     - **To learn:** when step 5 lights, the CYD should print `learned: step 4 took N min`,
+       and again for step 5 when step 7 lights.
+     - **To check:** that `/ctek/learned.json` holds them.
+     - **Not learned yet:** Float and Pulse durations; only a Float that ends shows one.
 
 ## How we work
 

@@ -29,8 +29,14 @@ foreach ($f in "ctek_art.py", "ctek\base_zoom.rgb", "ctek\leds_zoom.bin", "ctek\
 }
 
 Write-Output "Making folders ..."
-mpremote connect $Port exec "import os`nfor d in ('lib', 'ctek'):`n    try: os.mkdir(d)`n    except OSError: pass"
-if ($LASTEXITCODE) { throw "mpremote failed on $Port" }
+# While the client runs, the board often resets as mpremote first connects, and mpremote gives
+# up ("could not enter raw repl"). The next try finds it at the prompt.
+for ($try = 1; $try -le 3; $try++) {
+    mpremote connect $Port exec "import os`nfor d in ('lib', 'ctek'):`n    try: os.mkdir(d)`n    except OSError: pass" 2>$null
+    if (-not $LASTEXITCODE) { break }
+    if ($try -eq 3) { throw "mpremote failed on $Port" }
+    Write-Output "  (the board was busy; trying again)"
+}
 
 Write-Output "Copying lib (RailInfo's) ..."
 mpremote connect $Port cp "$here\lib\ili9341.py" "$here\lib\writer.py" "$here\lib\dotmatrix19.py" :lib/
@@ -42,7 +48,8 @@ mpremote connect $Port cp "$here\ctek\base_zoom.rgb" "$here\ctek\leds_zoom.bin" 
 if ($LASTEXITCODE) { throw "copying the pictures failed" }
 
 Write-Output "Copying the client and its settings ..."
-mpremote connect $Port cp "$here\boards.py" "$here\ctek_config.py" "$here\ctek_art.py" "$here\ctek_client.py" :
+mpremote connect $Port cp "$here\boards.py" "$here\ctek_config.py" "$here\ctek_art.py" `
+    "$here\ctek_stages.py" "$here\ctek_board.py" "$here\ctek_client.py" :
 if ($LASTEXITCODE) { throw "copying the client failed" }
 
 if ($Autostart) {

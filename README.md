@@ -493,6 +493,24 @@ Overnight to 12 Dec, logged every minute:
 brightest pixels read 247–251, while the orange steps read 251–255 (419 readings in Float).
 Moving the reading circle doesn't help: across the whole light, pixels read 238–249.
 
+**How long each step can last,** from the MXS 5.0 manual (model 1075, 2012), "Charging
+programs and options combinations":
+
+| Step | Time limit | Ends when |
+|---|---|---|
+| 1 Desulphation, 2 Soft start | max 8 h (together) | 2: the battery accepts charge |
+| 3 Bulk | max 20 h | the battery reaches ~80% at 5 A |
+| 4 Absorption | max 8 h | the current has declined at 14.4 V (14.7 V AGM) |
+| 5 Analyse | 3 minutes | always 3 minutes; error if the voltage drops to 12 V |
+| 6 Recond | 2 h or 6 h | only with the Recond option |
+| 7 Float | 10 days | the cycle restarts if the voltage drops |
+| 8 Pulse | none | the cycle restarts if the voltage drops |
+
+- **Empty to 80%:** the manual's estimates are 4 h for 20 Ah, 12 h for 60 Ah and 26 h for
+  110 Ah.
+- **Its safety note:** no step 7 within 50 hours means a fault.
+- **Seen here:** on 11–12 Dec, Absorption took 3 h 55 min (20:50–00:45) and Analyse ~3 min.
+
 ### Reading the lights: `tools/ctek-leds.ps1`
 
 ```powershell
@@ -792,22 +810,69 @@ off or blinking as `/status` reports it.
     - **Blinking:** half a second on, half off.
   - **The text below:**
     - **Large:** the step and stage, e.g. `4 Absorption`: orange for steps 1–6, green for 7–8.
-    - **Then:** the program and the time of the last change, or `Error light on` in red.
-    - **Last line:** `Updated 18:05:17`, with `-71 dBm` on the right: the ESP32's clock and
-      signal.
-    - **The whole view** adds the time of the last change, power and error.
+      The ESP32's WiFi strength is to its right in green, e.g. `-71 dBm`.
+    - **Zoomed, on the left:** the program, or `Error light on` in red, then
+      `Updated 18:05:17`, the ESP32's clock at the last reading.
+    - **On the right, in both views:** when each stage of this charge began, e.g.
+      `3 by 17:26  4 17:32`.
+      - **Layout:** two per line, oldest first. That's the newest four in the zoomed view, and up
+        to all eight in the whole view.
+      - **The columns:** each is as wide as its widest cell. Stage numbers sit at its left edge
+        and times at its right, so both line up down the column, with any "by" between.
+      - **"by":** the stage was already under way when the ESP32's history begins, so it
+        began by then.
+      - **Clearing:** they clear when the step drops, i.e. a new charge.
+      - **The next stage's estimate:** the last cell, in grey, e.g. `5 ~21:27`. Once that
+        time has passed it shows `5 due`. See "Estimating the next stage" below.
+      - **The "~":** the Dot Matrix font has no "~" (nor "@" or "^"); it draws a box. So
+        `ctek_board.py` wraps the font and adds one in its own 2-pixel dots, leaving
+        RailInfo's shared font file unchanged.
+    - **The whole view, on the left:** the program, the time of the last change, `Power on`,
+      then `Updated`. `Error` appears in red beside Power only while the error light is lit.
   - **When the box doesn't answer:** the last reading stays. After 15 s the bottom line turns
-    red: `No reply for 3 min`, with `last 18:05` on the right.
+    red: `No reply since 18:05`. The WiFi strength disappears until a reply.
 - **How it works:**
   - **Polling:** `/status` every 5 s, with a 4 s timeout so a lossy link can't hang it.
+  - **Stage times:** they come from `/history`, the ESP32's last 100 changes since it last
+    started.
+    - **When:** fetched at start and at each new stage, a line at a time, since all 100 would
+      be ~33 KB. A failed fetch is retried after 60 s.
+    - **In between:** a new stage's time is the `since` of the `/status` that first showed it.
   - **Drawing:**
     - **The picture:** no whole screen fits in memory, so the base picture (every LED off)
-      streams from flash in 8-row chunks.
+      streams from flash, 19 rows at a time.
     - **A changed LED:** one cell of about 1 KB is resent, the LED's on or off version.
     - **Text:** RailInfo's way: Writer draws into a 1-bit strip, coloured as it's sent, and
       only changed lines are resent.
-  - **Over USB:** it prints each reading, the free heap and each changed text line, which
-    shows what's on the screen.
+  - **Over USB:** it prints each reading, the free heap, the WiFi driver's free memory
+    (`wifi-mem`) and each changed text line, which shows what's on the screen.
+  - **The modules:** `ctek_client.py` (input, network, the main loop; installed as
+    `main.py`), `ctek_board.py` (the screen) and `ctek_stages.py` (stage times and
+    estimates).
+- **Estimating the next stage:** the current stage's start plus the median of how long that
+  step has taken before.
+  - **What it has seen:** seeds from the PC's logs, plus what the CYD learns.
+    - **Absorption:** 235 min, 11–12 Dec, ~20:50 to 00:45:43.
+    - **Analyse:** 3 min, 00:45:43 to 00:48:44.
+    - **Bulk:** 15 min, 12 Dec, started 17:15–17:20, ended 17:32:47.
+  - **Learning:** the CYD learns each stage it sees begin and end in `/history`, with the
+    power on and the same program throughout, so bench readings don't count. It keeps them in
+    `/ctek/learned.json`, the newest 10 per step, and the deploy leaves that file alone.
+  - **No estimate:** a step that has never been seen to finish has none, e.g. Float. The
+    manual gives Float up to 10 days.
+  - **How good it is:** rough. Bulk and Absorption end on the battery's state, which the
+    camera can't see, so a flatter battery runs longer. It gets better as charges are
+    learned.
+- **Memory:** this ESP32 has no PSRAM.
+  - **The problem:** the Python heap starts at 56 KB and grows in 56 KB steps into the memory
+    the WiFi driver needs, whenever an allocation won't fit its free space. It never gives that
+    memory back. The stage-time version failed at start-up with `OSError: WiFi Out of Memory`.
+  - **The fix:**
+    - **WiFi first:** the WiFi driver starts before anything else.
+    - **Smaller modules:** the code is split into three.
+    - **One buffer:** the screen uses one 12 KB buffer, where before it had 24 KB + 5 KB +
+      1 KB.
+  - **Now:** the heap grows once, to 112 KB, and the WiFi driver keeps ~32 KB once joined.
 - **The pictures:** `tools/make_art.py` makes them from `art/mxs5-front.webp`.
   - **The source:** CTEK's product photo, the one the firmware's panel model was measured on,
     so the LED centres come from `ctek_leds.cpp` (MX/MY).
@@ -820,8 +885,12 @@ off or blinking as `/status` reports it.
     strongly.
 - **Installing:**
   1. Copy `ctek_config.py.example` to `ctek_config.py` (ignored by git) and fill in the WiFi.
-  2. `pwsh cyd-display/deploy.ps1 -Port COM4 -Autostart`. Without `-Autostart`, RailInfo
-     stays `main.py`; try the display with `mpremote connect COM4 run cyd-display/ctek_client.py`.
+  2. `pwsh cyd-display/deploy.ps1 -Port COM4 -Autostart`.
+     - **Without `-Autostart`:** RailInfo stays `main.py`. Try the display with
+       `mpremote connect COM4 run cyd-display/ctek_client.py`.
+     - **If the board is busy:** it often resets as mpremote first connects while the client
+       runs, and mpremote then says `could not enter raw repl`. The script retries, and a
+       second try works.
   3. **Back to RailInfo:** `mpremote connect COM4 cp :railinfo_client.py :main.py`, then
      `mpremote connect COM4 reset`. The board's `railinfo_client.py` is the one it ran,
      older than RailInfo's repo copy.
@@ -833,6 +902,20 @@ off or blinking as `/status` reports it.
     19 s after the last good reply.
   - **10-minute run:** 111 readings, none missed. Free heap stayed flat: ~53.9 KB in the
     zoomed view, ~40.0 KB in the whole view.
+  - **Stage times:** from boot it showed `4 by 17:32` from `/status`, then `/history` (3
+    changes) gave `3 by 17:26  4 17:32`. Bulk began at ~17:20, before the ESP32 restarted at
+    17:25:55.
+    - **The demo readings:** filled both views' columns, and cleared at a new charge. In the
+      whole view, `Error` appeared beside Power only for the error-lit readings.
+    - **Memory:** free heap before each clean-up was then ~47 KB zoomed and ~35 KB in the
+      whole view, flat over 2 minutes.
+  - **The estimate:** checked on the board with made-up history.
+    - **Learning:** a full night gave Bulk 9 min, Absorption 235 min and Analyse 3 min, and
+      the same history again added nothing.
+    - **Bench readings:** taught nothing.
+    - **Today's charge:** it gave step 5 at `~21:28`, then `due` after that. After Analyse,
+      without Recond, it predicts step 7.
+    - **Live from boot:** `3 by 17:26  4 17:32  5 ~21:27`.
   - **Colours:** they look right on the panel with `--green` at 0.9.
 - **Watching it over USB:** connecting with `mpremote` stops the running client, so reset the
   board afterwards. Reading the serial port with DTR and RTS low watches it without stopping
