@@ -155,9 +155,17 @@ file is the current state, the next steps, and how we work.
   - **Ferrites:** a 13 mm one on the ESP32's USB-C cable (17 AWG, ~4.5–5 mm) with 3 turns near
     the board, others on the charger's leads. Fitted on 12 Dec, and the ESP32 is now further
     from the charger. README "WiFi in the box" lists the full set of fixes.
-  - **Being judged:** the connection log runs from 17:21 on 12 Dec, for 4 h, into
-    `logs/ferrite-2026-12-12/`. It's a background job of this session, so it stops if the
-    session ends.
+  - **Connection log, 17:21–21:21 on 12 Dec,** in `logs/ferrite-2026-12-12/`:
+    - **Totals:** 40 of 4,382 pings lost (0.9%), and the median 10-minute median was 34 ms
+      (27–55 ms). All 24 snapshots arrived.
+    - **From our own work:** 5 of the losses, from restarts after updates (17:25, 20:45) and
+      calibration (17:28).
+    - **Unexplained clusters:** 11 lost at 18:44–18:47, mid-Absorption. About 25 scattered at
+      19:43–20:18, around Absorption to Analyse to Float. That spell overlaps the first Float
+      calibration and its reading flicker.
+    - **Verdict:** reply times are ~2–3× faster than even 11 Dec's quiet hours (92 ms), but
+      quiet-time loss is about the same (0.4–1% then). The hard-charging test is still to do
+      (see Next steps 1).
   - **First 50 min (17:21–18:11):**
     - **Loss:** 2 of 945 pings (0.2%).
     - **Median replies:** 29–34 ms per 10 minutes. Every snapshot arrived.
@@ -196,9 +204,10 @@ file is the current state, the next steps, and how we work.
 
 ## Next steps
 
-1. **Judge the ferrites:** the log is running (see State).
-   - **Read:** `logs/ferrite-2026-12-12/summary.log` after ~19:30, for Bulk and early
-     Absorption. Float can't show a difference.
+1. **Judge the ferrites:** 12 Dec's log is done (see State), but its charge started from a full
+   battery.
+   - **Still to do:** log the first ~2 h of a charge from a flatter battery. Float can't show a
+     difference.
    - **The script:** `bash logs/overnight/esp32-overnight.sh <hours> <folder>`. It isn't in
      git, since `logs/` is ignored.
    - **Compare with:** 64% loss (20:47–21:12) and 45% (21:13–22:25) on 11 Dec, without
