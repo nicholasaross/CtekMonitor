@@ -1,7 +1,7 @@
 {
-  "description": "CTEK MXS 5.0 LED positions in the ESP32 camera's 640x480 snapshot, as mounted in the charger box (2026-12-11). Measured from lit LEDs: power, step1-step4, car, agm; step5, motorcycle and recond from their faint glow; step6-step8 extrapolated along the row and error estimated from the panel layout: confirm these when they light.",
+  "description": "CTEK MXS 5.0 LED positions in the ESP32 camera's 640x480 snapshot, as mounted in the charger box (2026-12-11). Measured from lit LEDs: power, step1-step4, car, agm on 2026-12-11; step5-step7 from 8 Float snapshots on 2026-12-12; motorcycle and recond from their faint glow; step8 extrapolated along the row and error estimated from the panel layout: confirm these when they light. minPeak 238 sits midway between the brightest unlit glow (motorcycle, 228) and the dimmest lit LED (step7, a yellow-green LED that reads 247-249) seen overnight.",
   "radius": 3,
-  "minPeak": 235,
+  "minPeak": 238,
   "minAboveBackground": 80,
   "steps": ["Desulphation", "Soft start", "Bulk", "Absorption", "Analyse", "Recond", "Float", "Pulse"],
   "leds": [
@@ -11,9 +11,9 @@
     { "name": "step2",      "x": 315, "y": 314 },
     { "name": "step3",      "x": 327, "y": 311 },
     { "name": "step4",      "x": 339, "y": 310 },
-    { "name": "step5",      "x": 352, "y": 309 },
-    { "name": "step6",      "x": 364, "y": 308 },
-    { "name": "step7",      "x": 376, "y": 307 },
+    { "name": "step5",      "x": 351, "y": 311 },
+    { "name": "step6",      "x": 363, "y": 310 },
+    { "name": "step7",      "x": 374, "y": 309 },
     { "name": "step8",      "x": 389, "y": 306 },
     { "name": "motorcycle", "x": 331, "y": 363 },
     { "name": "car",        "x": 343, "y": 366 },

@@ -230,7 +230,7 @@ static bool solveAffine(const std::vector<float> &x, const std::vector<float> &y
 Discovery discover(const Yuv422 &f, int satLevel) {
   const uint32_t t0 = millis();
   Discovery r;
-  for (int m = 0; m < kLeds; m++) r.spotFor[m] = -1, r.peaks[m] = 0;
+  for (int m = 0; m < kLeds; m++) r.spotFor[m] = -1, r.peaks[m] = 0, r.lit[m] = false;
   const uint8_t background = medianLuma(f);
   r.spots = findLitSpots(f, satLevel, background);
   const std::vector<Spot> &spots = r.spots;
@@ -339,18 +339,31 @@ Discovery discover(const Yuv422 &f, int satLevel) {
   r.rotationDeg = std::atan2(l.y[kStep8] - l.y[kStep1], l.x[kStep8] - l.x[kStep1]) * 180 / M_PI;
   l.radius = std::max(2, std::min(6, (int)std::lround(0.25f * l.pitch)));
 
-  // Brightness at every position: lit LEDs against unlit ones sets the threshold. Unlit LEDs'
-  // glow from lit neighbours varies over time, so sit nearer the lit level.
+  // Brightness at every position. A step light too dim to make a spot (step 7) still counts as lit
+  // if the step before it is lit and it reads well above any glow.
+  for (int m = 0; m < kLeds; m++) {
+    r.peaks[m] = peakAt(f, std::lround(l.x[m]), std::lround(l.y[m]), l.radius);
+    r.lit[m] = r.spotFor[m] >= 0;
+  }
+  for (int m = kStep1 + 1; m <= kStep8; m++)
+    if (!r.lit[m] && r.lit[m - 1] && r.peaks[m] >= kDimStepLevel) {
+      r.lit[m] = true;
+      r.dimLit++;
+    }
+
+  // Lit LEDs against unlit ones sets the threshold. Unlit LEDs' glow from lit neighbours varies
+  // over time, so sit nearer the lit level, but no higher than kMaxAutoThreshold (unless the glow
+  // needs it), so that step 7 reads lit even if it wasn't lit now.
   int minLit = 999, maxUnlit = 0;
   for (int m = 0; m < kLeds; m++) {
     const int x = std::lround(l.x[m]), y = std::lround(l.y[m]);
-    r.peaks[m] = peakAt(f, x, y, l.radius);
     const bool inside = x >= 0 && y >= 0 && x < f.width && y < f.height;
-    if (r.spotFor[m] >= 0) minLit = std::min(minLit, r.peaks[m]);
+    if (r.lit[m]) minLit = std::min(minLit, r.peaks[m]);
     else if (inside) maxUnlit = std::max(maxUnlit, r.peaks[m]);
   }
   const bool separated = minLit > maxUnlit + 10;
-  l.threshold = separated ? std::max(215, std::min(245, (int)std::lround(maxUnlit + 0.75f * (minLit - maxUnlit)))) : 235;
+  const int ceiling = std::min(245, std::max(kMaxAutoThreshold, maxUnlit + 5));
+  l.threshold = separated ? std::max(215, std::min(ceiling, (int)std::lround(maxUnlit + 0.75f * (minLit - maxUnlit)))) : 235;
 
   if (matched < 3) snprintf(r.message, sizeof r.message, "only %d LEDs matched; need 3 or more", matched);
   else if (r.ambiguous) snprintf(r.message, sizeof r.message, "ambiguous: another placement fits equally well");
@@ -360,6 +373,7 @@ Discovery discover(const Yuv422 &f, int satLevel) {
     snprintf(r.message, sizeof r.message, "ok");
   }
   if (!separated) strlcat(r.message, "; lit and unlit brightness overlap, threshold left at 235", sizeof r.message);
+  if (r.dimLit) strlcat(r.message, "; a step light too dim for a spot counted as lit", sizeof r.message);
   r.ms = millis() - t0;
   return r;
 }

@@ -14,7 +14,7 @@
 namespace ctek {
 
 constexpr int kLeds = 14;
-enum LedIndex { kError, kPower, kStep1, kStep8 = kStep1 + 7, kMotorcycle, kCar, kAgm, kRecond };
+enum LedIndex { kError, kPower, kStep1, kStep7 = kStep1 + 6, kStep8, kMotorcycle, kCar, kAgm, kRecond };
 extern const char *const kNames[kLeds];       // "error", "power", "step1".."step8", "motorcycle", ...
 extern const char *const kStepNames[8];       // "Desulphation" .. "Pulse"
 extern const char kShortNames[kLeds][3];      // labels for the overlay: "E", "P", "1".."8", "M", ...
@@ -52,11 +52,19 @@ struct Spot {
 };
 enum { kUnknown = -1, kOrange = 0, kGreen = 1, kRed = 2 };
 
+// Step 7 is a yellow-green LED whose centre doesn't saturate: under auto exposure it read 247-251
+// on 2026-12-12, against 250-255 for the others, so it may make no spot at satLevel 245.
+constexpr int kDimStepLevel = 220;       // a step after a lit step reading this much counts as lit
+                                         // (an unlit step beside a lit one glows up to ~165)
+constexpr int kMaxAutoThreshold = 240;   // threshold ceiling under auto exposure, below step 7
+
 struct Discovery {
   bool ok = false, ambiguous = false;
   char message[96] = "";
   Layout layout;
-  int spotFor[kLeds];         // spot matched to each LED, -1 if not lit
+  int spotFor[kLeds];         // spot matched to each LED, -1 if none
+  bool lit[kLeds];            // matched to a spot, or a step light too dim to make one
+  int dimLit = 0;             // how many of the latter
   int peaks[kLeds];
   std::vector<Spot> spots;
   float rotationDeg = 0;

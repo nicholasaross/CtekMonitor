@@ -463,6 +463,17 @@ Seen on 2026-12-11: before the charger was connected to the car, only the power 
 Once it was charging, the car and AGM lights came on, and the step lights went from 3 (Bulk) to
 4 (Absorption) during the evening.
 
+Overnight to 12 Dec, logged every minute:
+- **Absorption:** step 4 until about 00:45, roughly 3 h 55 min after it started at ~20:50.
+- **Analyse:** step 5 for about 3 minutes.
+- **Float:** step 7 from 00:48, steady since.
+- **Recond:** step 6 was never seen on its own. It lit together with step 7, since the Recond
+  program isn't selected.
+
+**Step 7 is dimmer on camera.** It's a yellow-green LED and its centre doesn't saturate: its
+brightest pixels read 247–251, while the orange steps read 251–255 (419 readings in Float).
+Moving the reading circle doesn't help: across the whole light, pixels read 238–249.
+
 ### Reading the lights: `tools/ctek-leds.ps1`
 
 ```powershell
@@ -480,21 +491,36 @@ gives every light's state and peak brightness.
   1. It fetches a snapshot, retrying up to 6 times, and rejects frames that arrive short.
   2. It decodes the picture with .NET, so nothing needs installing.
   3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
-     within 3 pixels. A light counts as lit if that peak is at least 235, and at least 80
+     within 3 pixels. A light counts as lit if that peak is at least 238, and at least 80
      above the picture's median.
-- **Why 235:** lit lights saturate, reading 252–255. Unlit lights pick up glow from their
-  neighbours, 12 pixels away, and the glow varies: the motorcycle light read 180–182 next to
-  the lit car light in one session's pictures and 198–200 later. RECOND read 125–154, and an
-  unlit step light next to a lit one 106–146. Lights with no lit neighbour read the background
-  (12–28). If an unlit light ever reads lit, raise `minPeak` towards 245.
-- **Tested** on three saved pictures (before charging, step 3 and step 4) and on the live
-  camera (3 snapshots, step 4, car + AGM, power on). All read correctly. Over the poor link,
-  the live reading took 153 s for its 3 snapshots.
-- **Positions:** measured for the lights that have been lit (power, steps 1–4, car, AGM). Step 5,
-  motorcycle and RECOND come from their faint glow. Steps 6–8 are extrapolated along the row,
-  and error from the panel's layout. Check those with `-Annotate` when they first light, and
-  edit the JSON file if they're off. If the camera moves in the box, run
-  `-Discover -SaveLayout` on a snapshot taken while the charger is charging (see below).
+- **Why 238:** it sits midway between the extremes seen overnight on 11–12 Dec.
+  - **Lit lights:** the others saturate, the green power light included, reading 250–255.
+    Step 7 (green) reads only 247–251.
+  - **Unlit lights:** they pick up glow from their neighbours, 12 pixels away, and the glow
+    varies. The motorcycle light, next to the lit car light, read 198–228 and crept up through
+    the night. RECOND read 138–183, and an unlit step next to a lit orange one up to 163.
+    Step 8, next to the dimmer step 7, read only 30–45. Lights with no lit neighbour read
+    12–33.
+  - **History:** the threshold was 235 until 12 Dec. Raising it towards 245, as once planned,
+    would miss step 7.
+  - **Little room:** if an unlit light ever reads lit, or step 7 reads off, the camera's
+    exposure needs changing rather than the threshold.
+- **Tested:**
+  - **First tests:** three saved pictures (before charging, step 3 and step 4) and the live
+    camera (3 snapshots, step 4, car + AGM, power on). All read correctly. Over the poor link,
+    the live reading took 153 s for its 3 snapshots.
+  - **Overnight, 11–12 Dec:** 599 readings in watch mode, with none failed and every step change
+    seen.
+  - **With the 12 Dec layout:** all 57 readable overnight snapshots read correctly (steps 4, 5
+    and 7).
+- **Positions:**
+  - **Measured on lit lights:** power, steps 1–4, car and AGM. Steps 5–7 were measured on
+    eight Float snapshots on 12 Dec and moved 1–2 pixels from their first estimates.
+  - **Measured from faint glow:** motorcycle and RECOND.
+  - **Still estimated:** step 8 is extrapolated along the row, and error from the panel's layout.
+    Check them with `-Annotate` when they first light, and edit the JSON file if they're off.
+  - **After the camera moves** in the box: run `-Discover -SaveLayout` on a snapshot taken while
+    the charger is charging (see below).
 
 ### Finding the lights after the camera moves
 
@@ -520,23 +546,39 @@ from whichever LEDs are lit. It's in the ESP32 firmware (`/calibrate`, `cal`) an
 4. **Refine:** a least-squares affine fit to the matched spots, which also allows for the camera
    looking at the panel slightly from the side. Then project all 14 positions, unlit ones
    included.
-5. **Set the threshold:** three-quarters of the way from the brightest unlit position to the
-   dimmest lit one (215–245), and the radius from the LED spacing.
-6. **Refuse to save a doubtful result:**
+5. **Count dim step lights:** step 7 doesn't saturate (see "The MXS 5.0's lights"), so it may
+   make no spot. A step light with no spot still counts as lit if it reads at least 220 and the
+   step before it is lit. An unlit step beside a lit one glows at most ~165.
+6. **Set the threshold:**
+   - **Normally:** three-quarters of the way from the brightest unlit position to the dimmest
+     lit one, so that it sits nearer the lit level, since glow varies over time.
+   - **Limits:** at least 215, and at most 240 so that step 7 still reads lit even if it isn't
+     lit during discovery. The 240 ceiling rises to 5 above the brightest glow, up to 245, if
+     the glow is that high.
+   - **Radius:** set from the LED spacing.
+7. **Refuse to save a doubtful result:**
    - **Too few lights:** fewer than 3 matched.
    - **Ambiguous:** another placement that moves a lit LED by over half a spacing scores as
      well.
    - **No power light found.**
-7. **Tune the brightness** (ESP32 only, after a sound fit). How bright the LEDs look depends on
+8. **Tune the brightness** (ESP32 only, after a sound fit). How bright the LEDs look depends on
    the distance and angle, and under auto exposure an unlit LED picks up glow from lit
-   neighbours (180–214 here, against 252–255 lit).
+   neighbours (180–228 here, against 247–255 lit).
+   - **Only when step 7 is lit:** it's the dimmest LED, and at a shorter exposure its
+     brightness relative to the others can't be known until measured. Tuned without it, the
+     threshold could land above it, and Float would read as step 6.
+   - **Otherwise:** auto exposure is kept, with the threshold from step 6. The reply's
+     `brightness_tuning` says to run it again in Float.
+
+   The tuning itself:
    1. **Try fixed exposures:** 4, 8 … 512 lines at the sensor's default gain. At each, measure
       the dimmest lit LED and the brightest unlit position.
    2. **Choose:** keep the exposure that separates them best, if it beats auto exposure by at
       least 10 and lit LEDs still read 150 or more. Otherwise stay on auto exposure.
    3. **Set the threshold:** 60% of the way from unlit to lit at that exposure.
-   4. **Report:** `/calibrate`'s reply lists every exposure tried. With a fixed exposure the
-      pictures show little but the LEDs, which is all the overlay needs.
+   4. **Report:** `/calibrate`'s reply gives the outcome (`brightness_tuning`) and lists every
+      exposure tried. With a fixed exposure the pictures show little but the LEDs, which is all
+      the overlay needs.
 
    Discovery itself always runs under auto exposure, so the lit LEDs saturate as step 1
    expects. A dry run (GET) puts the previous exposure back afterwards.
@@ -548,14 +590,33 @@ picture:
 - **Other charger states:** steps 6, 7 and 8, and the error light, painted in from real lit LEDs.
 
 Every one found all 14 positions to within 1 pixel of the truth, at LED spacings of 8.7–19.9
-pixels, and the reader then read each state correctly. The firmware's version is a
-straight port. It compiles, but hasn't yet been run on the ESP32 (see the install steps
-below), and nor have brightness tuning, the microSD logging or updates over WiFi, which need the
-camera and card.
+pixels, and the reader then read each state correctly.
+
+**Tested on 2026-12-12** for step 7's dim light, on the overnight snapshots (PC version):
+
+| Case | Result |
+|---|---|
+| Float, step 7 found as a spot | Threshold 240; step 7 (249) reads lit |
+| Float, spot level raised to 250 so step 7 makes no spot | Counted as lit from its brightness (247); threshold 239 |
+| Float, step 7 dimmed to 241 or 231 | Counted as lit; threshold 234 or 227, below it |
+| Float, step 7 dimmed to 211 | Not counted: below 220, it reads off (the limit of the rule) |
+| Absorption and Analyse (00:07, 00:47) | Steps 5 and 6 glow up to 127 and aren't counted lit; threshold 240 |
+| All 62 snapshots with a sound fit | No step counted lit without a spot; thresholds 235–240 |
+
+Two cases show the limits of the rule. At 231, step 7 sits within a few points of the motorcycle
+light's glow, which reached 228 overnight. Only brightness tuning, which then runs because step
+7 is lit, could separate them. Below 220 it isn't counted at all.
+
+**Firmware status:** the firmware's version is a straight port of the PC version. It compiles,
+but hasn't yet been run on the ESP32 (see the install steps below). Nor have brightness tuning,
+the microSD logging or updates over WiFi, which need the camera and card.
 
 **What it needs:** the charger charging, so that power, the car and AGM lights, and at least
 one step are lit. With only the power light lit (before charging), it refuses: one light can't
 place the panel.
+
+**Best run in Float (step 7 lit):** brightness tuning runs only then. Earlier in the charge,
+discovery still works, but stays on auto exposure with its threshold of 240 or less.
 
 ### Reading the lights on the ESP32
 
@@ -593,11 +654,12 @@ highest step light that isn't off.
    as the built-in positions from before the move. The serial log should show
    `microSD: ... MB card` at start-up.
 3. Put the ESP32 back, fit the ferrites, and close the box.
-4. With the charger charging, open http://ctek-esp32:8000/, press **Find the LEDs**, and check
-   that the circles sit on the lit LEDs. It takes ~5–10 s: it finds the positions, then tunes
-   the brightness. From the PC instead:
-   `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`.
+4. With the charger charging, ideally in Float (step 7 lit, see above), open
+   http://ctek-esp32:8000/, press **Find the LEDs**, and check that the circles sit on the lit
+   LEDs. It takes ~5–10 s: it finds the positions, then tunes the brightness. From the PC
+   instead: `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`.
 5. For the PC-side reader too: `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout -Annotate leds.png`.
+   This saves discovery's own threshold, at most 240 unless the glow is high.
 
 ### WiFi in the box
 

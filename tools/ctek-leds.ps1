@@ -144,6 +144,8 @@ public class CtekLedDiscovery {
     public static readonly double[] MY = { 434, 549, 443, 443, 443, 443, 443, 443, 443, 443, 563, 563, 563, 563 };
     public const double ModelPitch = (765.0 - 573.0) / 7.0;
     public const int Orange = 0, Green = 1, Red = 2, Unknown = -1;
+    public const int DimStepLevel = 220;   // a step after a lit step reading this much counts as lit
+    public const int MaxThreshold = 240;   // threshold ceiling, below step 7's 247-251
     public static readonly int[] MC = { Red, Green, Orange, Orange, Orange, Orange, Orange, Orange, Green, Green,
         Orange, Orange, Orange, Orange };
 
@@ -154,6 +156,8 @@ public class CtekLedDiscovery {
         public string Message = "";
         public double[] X = new double[14], Y = new double[14];
         public int[] SpotFor = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };  // spot per LED, or -1
+        public bool[] Lit = new bool[14];         // matched to a spot, or a step light too dim to make one
+        public int DimLit;                        // how many of the latter
         public int[] Peaks = new int[14];
         public int[] RivalFor = new int[14];      // the best different placement's matches, for diagnosis
         public double RivalScore, BestScore;
@@ -317,24 +321,36 @@ public class CtekLedDiscovery {
         Refine(r, bestZ);
         r.PitchPx = Math.Sqrt(Math.Pow(r.X[9] - r.X[2], 2) + Math.Pow(r.Y[9] - r.Y[2], 2)) / 7;
         r.RotationDeg = Math.Atan2(r.Y[9] - r.Y[2], r.X[9] - r.X[2]) * 180 / Math.PI;
-        // Brightness at every position: lit LEDs against unlit ones sets the threshold.
+        // Brightness at every position. Step 7 is a yellow-green LED whose centre doesn't saturate
+        // (247-251 on 2026-12-12, against 250-255 for the others), so it may make no spot. A step
+        // light after a lit step that reads at least DimStepLevel (well above the ~165 an unlit step
+        // beside a lit one glows) still counts as lit.
         r.Radius = Math.Max(2, Math.Min(6, (int)Math.Round(0.25 * r.PitchPx)));
+        for (int m = 0; m < 14; m++) {
+            r.Peaks[m] = (int)Math.Round(v.Measure((int)Math.Round(r.X[m]), (int)Math.Round(r.Y[m]), r.Radius)[0]);
+            r.Lit[m] = r.SpotFor[m] >= 0;
+        }
+        for (int m = 3; m <= 9; m++)
+            if (!r.Lit[m] && r.Lit[m - 1] && r.Peaks[m] >= DimStepLevel) { r.Lit[m] = true; r.DimLit++; }
+        // Lit LEDs against unlit ones sets the threshold. Unlit LEDs' glow from lit neighbours
+        // varies over time, so sit nearer the lit level, but no higher than MaxThreshold (unless
+        // the glow needs it), so that step 7 reads lit even if it isn't lit in this picture.
         int minLit = 999, maxUnlit = 0;
         for (int m = 0; m < 14; m++) {
             int x = (int)Math.Round(r.X[m]), y = (int)Math.Round(r.Y[m]);
-            r.Peaks[m] = (int)Math.Round(v.Measure(x, y, r.Radius)[0]);
             bool inside = x >= 0 && y >= 0 && x < v.Width && y < v.Height;
-            if (r.SpotFor[m] >= 0) minLit = Math.Min(minLit, r.Peaks[m]);
+            if (r.Lit[m]) minLit = Math.Min(minLit, r.Peaks[m]);
             else if (inside) maxUnlit = Math.Max(maxUnlit, r.Peaks[m]);
         }
-        // Unlit LEDs' glow from lit neighbours varies over time, so sit nearer the lit level.
+        int ceiling = Math.Min(245, Math.Max(MaxThreshold, maxUnlit + 5));
         r.Threshold = minLit > maxUnlit + 10
-            ? Math.Max(215, Math.Min(245, (int)Math.Round(maxUnlit + 0.75 * (minLit - maxUnlit)))) : 235;
+            ? Math.Max(215, Math.Min(ceiling, (int)Math.Round(maxUnlit + 0.75 * (minLit - maxUnlit)))) : 235;
         if (r.Matched < 3) r.Message = "only " + r.Matched + " LEDs matched; need 3 or more";
         else if (r.Ambiguous) r.Message = "ambiguous: another placement fits equally well";
         else if (r.SpotFor[1] < 0) r.Message = "power LED not found; check the result";
         else { r.Ok = true; r.Message = "ok"; }
         if (minLit <= maxUnlit + 10) r.Message += "; lit and unlit brightness overlap, threshold left at 235";
+        if (r.DimLit > 0) r.Message += "; a step light too dim for a spot counted as lit";
         return r;
     }
 
@@ -503,7 +519,8 @@ if ($Discover) {
         $r.Message, $r.Matched, $r.Spots.Count, $r.Rms, $r.PitchPx, $r.RotationDeg, $r.Threshold, $r.Radius
     for ($m = 0; $m -lt 14; $m++) {
         $k = $r.SpotFor[$m]
-        $spot = if ($k -ge 0) { $s = $r.Spots[$k]; "lit spot at {0:N1},{1:N1} (colour {2})" -f $s.X, $s.Y, @('orange', 'green', 'red')[[Math]::Max(0, $s.Colour)] } else { 'not lit' }
+        $spot = if ($k -ge 0) { $s = $r.Spots[$k]; "lit spot at {0:N1},{1:N1} (colour {2})" -f $s.X, $s.Y, @('orange', 'green', 'red')[[Math]::Max(0, $s.Colour)] }
+                elseif ($r.Lit[$m]) { 'lit, too dim for a spot' } else { 'not lit' }
         "  {0,-10} {1,6:N1},{2,6:N1}  peak {3,3}  {4}" -f [CtekLedDiscovery]::Names[$m], $r.X[$m], $r.Y[$m], $r.Peaks[$m], $spot
     }
     $unused = for ($k = 0; $k -lt $r.Spots.Count; $k++) { if ($r.SpotFor -notcontains $k) { "{0:N0},{1:N0}" -f $r.Spots[$k].X, $r.Spots[$k].Y } }

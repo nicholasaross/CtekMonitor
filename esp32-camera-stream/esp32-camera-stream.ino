@@ -585,7 +585,7 @@ static void litUnlitPeaks(const ctek::Discovery &d, int &litMin, int &unlitMax) 
     const int x = lroundf(d.layout.x[i]), y = lroundf(d.layout.y[i]);
     if (x < 0 || y < 0 || x >= frameWidth || y >= frameHeight) continue;
     const int p = ctek::peakAt(f, x, y, d.layout.radius);
-    if (d.spotFor[i] >= 0) litMin = std::min(litMin, p);
+    if (d.lit[i]) litMin = std::min(litMin, p);
     else unlitMax = std::max(unlitMax, p);
   }
 }
@@ -593,12 +593,17 @@ static void litUnlitPeaks(const ctek::Discovery &d, int &litMin, int &unlitMax) 
 // Brightness tuning: with the positions found, tries fixed exposures and keeps the one that best
 // separates lit LEDs from unlit ones (whose glow comes from lit neighbours), if it beats auto
 // exposure by a clear margin. Sets the layout's exposure, gain and threshold.
+//
+// Only when step 7 is lit: it's the dimmest LED (yellow-green, unsaturated under auto exposure),
+// and at a shorter exposure its brightness relative to the others is unknown until measured. Tuned
+// without it, the threshold could land above it, and Float would read as step 6.
 struct ExposureTrial {
   uint16_t exposure;
   int litMin, unlitMax;
 };
 static ExposureTrial exposureTrials[9];
 static int exposureTrialCount = 0;
+static const char *tuningResult = "";
 
 static void tuneExposure(ctek::Discovery &d) {
   exposureTrialCount = 0;
@@ -607,7 +612,16 @@ static void tuneExposure(ctek::Discovery &d) {
   exposureTrials[exposureTrialCount++] = {0, aeLit, aeUnlit};
   int bestMargin = aeLit - aeUnlit, bestLit = aeLit, bestUnlit = aeUnlit;
   uint16_t bestExposure = 0;
-  if (!isGc0308()) return;
+  if (!isGc0308()) {
+    tuningResult = "skipped: not a GC0308 sensor";
+    return;
+  }
+  if (!d.lit[ctek::kStep7]) {
+    tuningResult = "skipped: step 7 isn't lit, so its brightness can't be checked; run again in Float";
+    d.layout.exposure = 0;
+    LOG("Brightness tuning %s (threshold %u)", tuningResult, d.layout.threshold);
+    return;
+  }
   static const uint16_t candidates[] = {4, 8, 16, 32, 64, 128, 256, 512};
   ctek::Layout trial = d.layout;
   trial.gain = 0x14;   // the sensor's default global gain
@@ -629,8 +643,9 @@ static void tuneExposure(ctek::Discovery &d) {
   d.layout.gain = 0x14;
   d.layout.exposure = bestExposure;
   if (bestExposure) d.layout.threshold = std::min(250, (int)lroundf(bestUnlit + 0.6f * (bestLit - bestUnlit)));
-  LOG("Brightness tuning: %s (lit LEDs >= %d, unlit <= %d, threshold %u)",
-      bestExposure ? "fixed exposure chosen" : "auto exposure kept", bestLit, bestUnlit, d.layout.threshold);
+  tuningResult = bestExposure ? "fixed exposure chosen" : "auto exposure kept";
+  LOG("Brightness tuning: %s (lit LEDs >= %d, unlit <= %d, threshold %u)", tuningResult, bestLit, bestUnlit,
+      d.layout.threshold);
 }
 
 // Finds the LEDs in a fresh raw frame (under auto exposure), then tunes the brightness. Saves and
@@ -656,6 +671,7 @@ static bool runDiscovery(ctek::Discovery &d, bool save, bool &saved) {
   const bool grabbed = grabRawFrame();
   if (grabbed) {
     d = ctek::discover({rawCopy, frameWidth, frameHeight});
+    tuningResult = "not run";
     if (d.ok) tuneExposure(d);
   } else {
     snprintf(d.message, sizeof d.message, "no frame from the camera (or out of memory)");
@@ -964,12 +980,13 @@ function events(){
 $('pic').onclick=pic;
 setInterval(()=>{if($('auto').checked)pic();},60000);
 $('cal').onclick=async()=>{
-  if(!confirm('Find the LED positions now, from the lights that are lit? Do this after moving the camera, while the charger is charging.'))return;
+  if(!confirm('Find the LED positions now, from the lights that are lit? Do this after moving the camera, while the charger is charging, best in Float (step 7 lit).'))return;
   $('msg').textContent='Finding the LEDs…';
   try{
     const r=await (await fetch('calibrate',{method:'POST'})).json();
     $('msg').textContent=r.saved?'Found and saved: '+r.matched+' lit LEDs, fit error '+r.rms.toFixed(1)+' px, spacing '+r.pitch.toFixed(1)+
-                                 ' px; '+(r.exposure?'fixed exposure '+r.exposure:'auto exposure')+', threshold '+r.threshold+'.'
+                                 ' px; '+(r.exposure?'fixed exposure '+r.exposure:'auto exposure')+', threshold '+r.threshold+
+                                 '. Brightness tuning: '+r.brightness_tuning+'.'
                                 :'Not saved: '+r.message;
     await layout();pic();
   }catch(e){$('msg').textContent='Failed: '+e;}
@@ -1098,16 +1115,18 @@ static void handleCalibrate(WiFiClient &c, const String &ip, bool save) {
   int len = snprintf(j, cap,
                      "{\"ok\":%s,\"saved\":%s,\"ambiguous\":%s,\"message\":\"%s\",\"ms\":%u,\"matched\":%u,"
                      "\"rms\":%.2f,\"pitch\":%.2f,\"rotation\":%.1f,\"threshold\":%u,\"radius\":%u,\"exposure\":%u,"
-                     "\"gain\":%u,\"brightness_trials\":[",
+                     "\"gain\":%u,\"brightness_tuning\":\"%s\",\"brightness_trials\":[",
                      d.ok ? "true" : "false", saved ? "true" : "false", d.ambiguous ? "true" : "false", d.message,
-                     (unsigned)d.ms, l.matched, l.rms, l.pitch, d.rotationDeg, l.threshold, l.radius, l.exposure, l.gain);
+                     (unsigned)d.ms, l.matched, l.rms, l.pitch, d.rotationDeg, l.threshold, l.radius, l.exposure, l.gain,
+                     tuningResult);
   for (int i = 0; d.ok && i < exposureTrialCount && len < (int)cap; i++)
     len += snprintf(j + len, cap - len, "%s{\"exposure\":%u,\"lit_min\":%d,\"unlit_max\":%d}", i ? "," : "",
                     exposureTrials[i].exposure, exposureTrials[i].litMin, exposureTrials[i].unlitMax);
   if (len < (int)cap) len += snprintf(j + len, cap - len, "],\"leds\":[");
   for (int i = 0; i < ctek::kLeds && len < (int)cap; i++)
-    len += snprintf(j + len, cap - len, "%s{\"name\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"lit\":%s,\"peak\":%d}", i ? "," : "",
-                    ctek::kNames[i], l.x[i], l.y[i], d.spotFor[i] >= 0 ? "true" : "false", d.peaks[i]);
+    len += snprintf(j + len, cap - len, "%s{\"name\":\"%s\",\"x\":%.1f,\"y\":%.1f,\"lit\":%s,\"spot\":%s,\"peak\":%d}",
+                    i ? "," : "", ctek::kNames[i], l.x[i], l.y[i], d.lit[i] ? "true" : "false",
+                    d.spotFor[i] >= 0 ? "true" : "false", d.peaks[i]);
   if (len < (int)cap) len += snprintf(j + len, cap - len, "],\"spots\":[");
   for (size_t k = 0; k < d.spots.size() && len < (int)cap; k++)
     len += snprintf(j + len, cap - len, "%s{\"x\":%.1f,\"y\":%.1f,\"area\":%d,\"colour\":\"%s\"}", k ? "," : "",
@@ -1425,7 +1444,8 @@ static void printDiscovery(const ctek::Discovery &d, bool saved) {
   LOG("discovery: %s%s", d.message, saved ? " (saved)" : "");
   for (int i = 0; i < ctek::kLeds; i++)
     LOG("  %-10s %6.1f,%6.1f  peak %3d  %s", ctek::kNames[i], d.layout.x[i], d.layout.y[i], d.peaks[i],
-        d.spotFor[i] >= 0 ? "lit" : "");
+        d.spotFor[i] >= 0 ? "lit" : d.lit[i] ? "lit (too dim for a spot)" : "");
+  LOG("  brightness tuning: %s", tuningResult);
 }
 
 static void handleCommand(String line) {
