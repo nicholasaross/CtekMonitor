@@ -40,20 +40,27 @@ work.
 ## State on 2026-12-12 at ~22:10
 
 - **Git:**
-  - **Pushed:** main = origin/main = `449a089` (13 Dec): the README reorganised around the
-    ESP32, with pictures in `docs/images/` and a bill of materials; the Pi material in
-    `docs/raspberry-pi.md`; `cyd-display/tools/render_screen.py` and `screenshot.py`. Before
-    it, `dbae427`: next steps 9 and 10 (the steps 7–8 threshold, the picture limit, `/charges`
-    and `/charges.json`). The branch `docs/esp32-readme` points at `449a089` too.
-  - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
-    then main was force-pushed.
-    - **Hashes:** all but the first two commits changed, so hashes quoted from before then no
-      longer exist. For example, `9ab9d80` is now `5a28e5e`.
-    - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
-      origin/main.
-  - **Not yet committed:** the CYD's stage times from `/charges.json` (`ctek_client.py`,
-    `ctek_stages.py`, `tools/render_screen.py`), the README, and this file (also its git
-    state, updated after the push).
+  - **History rewritten again on 13 Dec, locally only, to prepare the repo for going public:**
+    - **What changed:** every commit's author and committer email is now the GitHub no-reply
+      address, and the mesh access point's hardware address is out of the README. Nothing else:
+      the old and new `main` trees differ only in that line, and messages, dates and order match.
+    - **Hashes:** all 28 commits changed. Local main is `d947df4` (it was `db078bb`).
+    - **This repo's git config** sets `user.email` to the no-reply address. The global config
+      still has the user's own address.
+    - **The old commits are still here:** under `refs/original/` (from `git filter-branch`),
+      in `origin/main`, and in the reflog. Delete them only once the new repo is pushed and
+      checked.
+  - **GitHub (private):** still the history before this rewrite (`main` = old `db078bb`).
+    GitHub also still serves commits from before the 12 Dec rewrite by hash, and those have the
+    WiFi name in the README. Checked 13 Dec on one of them: no password or OTA key.
+  - **To go public (the user's steps on GitHub):** delete the GitHub repo and create it again,
+    empty; push the new `main` (`git push -u origin main`); check it; then make it public.
+    Don't force-push over the old repo: its old commits would stay reachable by hash.
+    - **Other clones:** any other clone needs a fresh clone afterwards.
+  - **Not yet committed:** licence notices beside `cyd-display/lib/writer.py` and
+    `dotmatrix19.py`, a README note on other people's work in the repo, and this file.
+  - **Still the user's to decide:** a licence for the project itself (there's none), and
+    whether CTEK's product photo and the CYD art made from it should be public.
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Stage times** (the user's layout):
@@ -395,7 +402,8 @@ work.
   1. Since main is the default branch, create a branch and commit there.
   2. Before committing, check the diff for secrets.
   3. End the message with the trailer
-     `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+     `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Commits use the user's GitHub
+     no-reply email (this repo's git config), never their own address.
   4. Then ask whether to update main. On "Yes, update and push", fast-forward main and push.
 - **Secrets:** `esp32-camera-stream/secrets.h` (ignored by git) holds `WIFI_SSID`,
   `WIFI_PASSWORD` and `OTA_KEY`. **Never print, log or commit them.** `tools/esp32-ota.ps1` reads

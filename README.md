@@ -111,6 +111,14 @@ Listings change, so check a listing against these notes before buying. The Raspb
 | `docs/images/` | | The pictures in these pages |
 | `pi-camera-stream.py`, `pi-camera-stream.service`, `compare.html`, and in `tools/`: `measure-stream.py`, `latency-clock.py`, `record-latency.py`, `nm-netplan-to-keyfile.sh` | the Pi, or the PC | The Pi's stream and the comparison's tools: see [docs/raspberry-pi.md](docs/raspberry-pi.md#files) |
 
+**Other people's work in this folder:**
+- **`cyd-display/lib/writer.py`:** Peter Hinch's Writer, under the MIT License; see
+  [LICENSE-writer.txt](cyd-display/lib/LICENSE-writer.txt).
+- **`cyd-display/lib/dotmatrix19.py`:** a bitmap version of Daniel Hart's font Dot Matrix,
+  under the SIL Open Font License; see [OFL-dotmatrix.txt](cyd-display/lib/OFL-dotmatrix.txt).
+- **CTEK's product photo of the MXS 5.0:** `cyd-display/art/mxs5-front.webp`, cropped as
+  `docs/images/ctek-mxs5.jpg`. The CYD's pictures (`cyd-display/ctek/`) are made from it.
+
 ## The charger box (ESP32 + CTEK MXS 5.0)
 
 Since 2026-12-11 the ESP32 watches the charger's LEDs, which can't otherwise be seen.
