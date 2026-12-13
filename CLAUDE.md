@@ -49,9 +49,8 @@ work.
       access point's hardware address is out of the README. The trees otherwise matched exactly.
     - **Earlier, on 12 Dec:** the WiFi name was taken out of the README. Hashes from before
       either rewrite no longer exist.
-  - **Old commits, on this PC only:** under `refs/original/` (from `git filter-branch`) and in
-    the reflog, with the old email and the WiFi name. **Never push them.** Delete them when
-    convenient (`git update-ref -d` each `refs/original/` ref, expire the reflog, `git gc`).
+  - **Old commits:** deleted from this PC on 13 Dec, after the push (the `refs/original/`
+    backup and the reflog, then pruned). No object in the repo holds the old email.
   - **This repo's git config** sets `user.email` to the no-reply address. The global config
     still has the user's own address.
   - **Still the user's to decide:** whether CTEK's product photo and the CYD art made from it
