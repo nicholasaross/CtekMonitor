@@ -789,7 +789,7 @@ off or blinking as `/status` reports it. Both views are pictured in
         to all eight in the whole view.
       - **The columns:** each is as wide as its widest cell. Stage numbers sit at its left edge
         and times at its right, so both line up down the column, with any "by" between.
-      - **"by":** the stage was already under way when the ESP32's history begins, so it
+      - **"by":** the stage was already under way when the ESP32's record of it begins, so it
         began by then.
       - **Clearing:** they clear when the step drops, i.e. a new charge.
       - **The next stage's estimate:** the last cell, in grey, e.g. `5 ~21:27`. Once that
@@ -803,20 +803,29 @@ off or blinking as `/status` reports it. Both views are pictured in
     red: `No reply since 18:05`. The WiFi strength disappears until a reply.
 - **How it works:**
   - **Polling:** `/status` every 5 s, with a 4 s timeout so a lossy link can't hang it.
-  - **Stage times:** they come from `/history`, the ESP32's last 100 changes since it last
-    started.
-    - **When:** fetched at start and at each new stage, a line at a time, since all 100 would
-      be ~33 KB. A failed fetch is retried after 60 s.
+  - **Stage times:** fetched at start and at each new stage. A failed fetch is retried after
+    60 s.
+    - **From `/charges.json`** (since 13 Dec): its `current.stages`, which the ESP32 works out
+      from its card's log, so they outlast the ESP32's restarts.
+      - **Parsed from the socket** as it arrives, since the reply grows with the stage lengths
+        it lists (at most 10 per step).
+      - **Timeout:** 10 s, since the ESP32 reads its whole log for it: 0.34 s for 572 lines on
+        13 Dec.
+      - **Used only if it agrees:** its last stage must be the step `/status` gives.
+      - **Short steps left out:** a step lit for under 15 s before the next isn't a stage there.
+        So step 6, lit for a moment before Float on 12 Dec, no longer shows; the pictures at the
+        top are from before.
+    - **Else from `/history`:** the ESP32's last 100 changes since it last started, read a line
+      at a time, since all 100 would be ~33 KB. That's the fallback with no card, an older
+      firmware, or a reply that disagrees or fails.
     - **In between:** a new stage's time is the `since` of the `/status` that first showed it.
-    - **A gap after the ESP32 restarts:** its `/history` then starts afresh, with no stage
-      change in it, and the CYD skips its first readings (under 10 s of uptime).
-      - **A CYD already running:** it keeps the times it has.
-      - **A CYD that starts then:** it shows no stage times until the next stage begins. Seen
-        on 13 Dec, with the ESP32 up since 22:13 on 12 Dec: first in `render_screen.py`, then
-        on the board itself, once it was moved to the PC and had started again (`Updated
+    - **Why `/history` wasn't enough:** after the ESP32 restarts, its `/history` starts afresh,
+      with no stage change in it, and the CYD skips its first readings (under 10 s of uptime).
+      - **A CYD already running:** it kept the times it had.
+      - **A CYD that started then:** it showed no stage times until the next stage. Seen on
+        13 Dec, with the ESP32 up since 22:13 on 12 Dec: first in `render_screen.py`, then on
+        the board itself, once it was moved to the PC and had started again (`Updated
         17:12:24`, and nothing on the right).
-      - **The fix, not yet made:** take them from `/charges.json`'s `current.stages`, which
-        the card's log keeps across restarts.
   - **Drawing:**
     - **The picture:** no whole screen fits in memory, so the base picture (every LED off)
       streams from flash, 19 rows at a time.
@@ -883,8 +892,8 @@ off or blinking as `/status` reports it. Both views are pictured in
     stand-in display that keeps every pixel sent to it. MicroPython's `framebuf`, `uctypes` and
     ticks are replaced by small CPython versions; the board's files and RailInfo's shared ones
     are used unchanged.
-    - **Live,** from the ESP32's `/status` and `/history`, read in the order the CYD reads them:
-      `python -I cyd-display\tools\render_screen.py zoom.png --view zoom`
+    - **Live,** from the ESP32's `/status`, then `/charges.json` (or `/history`), as the CYD
+      reads them: `python -I cyd-display\tools\render_screen.py zoom.png --view zoom`
     - **At a past moment,** from the card's log: the changes since the ESP32 last started stand
       in for `/history`. The log has no WiFi strength, so give it, e.g.
       `--at 2026-12-12T19:58:59 --rssi -71`.
@@ -936,6 +945,17 @@ off or blinking as `/status` reports it. Both views are pictured in
     - **Not changed yet:** with two figures, the median takes the upper one, so Absorption
       still estimates 235 min until a third charge.
   - **Colours:** they look right on the panel with `--green` at 0.9.
+- **Stage times from `/charges.json`, tested on 13 Dec** (the ESP32 up since 22:13 on 12 Dec):
+  - **On the PC:** `Stages.from_charges` passed made-up cases: no charge, no stages, a last
+    stage that disagrees with `/status`, `exact` kept, and a new stage after it, provisional
+    until the next fetch.
+  - **On the board, from start-up:** `stages from charges.json`, then `3 by 17:26  4 17:32` and
+    `5 19:55  7 19:58`, where before it showed none. A screenshot read back from the board
+    showed the same.
+  - **The fallback, on the board:** with `/charges.json` answering 404, or a port that resets
+    the connection, it fell back to `/history` in ~0.4–0.5 s. The real fetch took 825 ms.
+  - **Memory:** the WiFi driver kept ~33.3 KB, as before, so the heap didn't grow. Free heap
+    was ~51–52 KB in the zoomed view.
 - **Watching it over USB:** connecting with `mpremote` stops the running client, so reset the
   board afterwards. Reading the serial port with DTR and RTS low watches it without stopping
   it.

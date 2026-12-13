@@ -8,10 +8,13 @@ CPython versions here; the board's files and RailInfo's shared ones are used unc
     python -I cyd-display/tools/render_screen.py OUT.png [--view zoom|whole] [--scale 2]
         [--esp http://192.168.1.229:8000] [--at 2026-12-12T19:59:20 [--log FILE]] [--rssi -72]
 
-Live (the default): /status and /history from the ESP32, read in the order the CYD reads them.
+Live (the default): /status, then /charges.json (or /history if that has nothing that agrees
+with /status) from the ESP32, as the CYD reads them.
 --at TIME: the screen as it was at TIME (the ESP32's clock), from the card's log (/log, or
 --log FILE). The changes since the ESP32 last started before TIME stand in for /history, and
-the last of them for /status. The log has no WiFi strength, so give it with --rssi.
+the last of them for /status. The log has no WiFi strength, so give it with --rssi. That's how
+the CYD found stage times until 13 Dec; since then it takes them from /charges.json, which
+also leaves out a step lit for under 15 s before the next (step 6 just before Float).
 
 The PNG holds the RGB565 values the CYD sends. The panel itself shows green more strongly
 (make_art.py's --green), so the colours differ a little from the real screen.
@@ -142,8 +145,13 @@ def _get(url):
 
 def live(esp):
     status = json.loads(_get(esp + "/status"))
+    try:
+        charges = json.loads(_get(esp + "/charges.json"))
+    except OSError as exc:
+        print("charges.json failed:", exc)
+        charges = None
     history = json.loads(_get(esp + "/history"))["changes"]
-    return status, history
+    return status, charges, history
 
 
 def at(esp, when, log_file, rssi):
@@ -187,24 +195,29 @@ def main():
                                 os.path.join(CYD, v[1].lstrip("/"))) + v[2:]
     ctek_stages.LEARNED_FILE = os.path.join(tempfile.mkdtemp(), "learned.json")
 
+    charges = None
     if args.at:
         status, history = at(args.esp, args.at, args.log, args.rssi)
     else:
-        status, history = live(args.esp)
+        status, charges, history = live(args.esp)
         if args.rssi is not None:
             status["rssi"] = args.rssi
 
-    # As ctek_client.run() does: paint, take the reading, then the history.
+    # As ctek_client.run() does: paint, take the reading, then the stage times.
     screen = Screen()
     board = ctek_board.Board(screen)
     board.view = ctek_board.VIEW_ORDER.index(args.view)
     board.repaint()
     board.reading(status)
     if board.stages.want_history():
-        board.stages.begin_history()
-        for e in history:
-            board.stages.history_entry(e)
-        board.stages.end_history()
+        if charges and board.stages.from_charges(charges.get("current")):
+            print("stages from charges.json:", board.stages.list)
+        else:
+            board.stages.begin_history()
+            for e in history:
+                board.stages.history_entry(e)
+            board.stages.end_history()
+            print("stages from history:", board.stages.list)
         board.redraw_text()
     screen.png(args.out, args.scale)
     print("saved", args.out)

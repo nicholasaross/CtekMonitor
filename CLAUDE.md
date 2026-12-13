@@ -40,19 +40,20 @@ work.
 ## State on 2026-12-12 at ~22:10
 
 - **Git:**
-  - **Pushed:** main = origin/main = `dbae427`: everything up to next steps 9 and 10 (the
-    steps 7–8 threshold, the picture limit, `/charges` and `/charges.json`).
+  - **Pushed:** main = origin/main = `449a089` (13 Dec): the README reorganised around the
+    ESP32, with pictures in `docs/images/` and a bill of materials; the Pi material in
+    `docs/raspberry-pi.md`; `cyd-display/tools/render_screen.py` and `screenshot.py`. Before
+    it, `dbae427`: next steps 9 and 10 (the steps 7–8 threshold, the picture limit, `/charges`
+    and `/charges.json`). The branch `docs/esp32-readme` points at `449a089` too.
   - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
     then main was force-pushed.
     - **Hashes:** all but the first two commits changed, so hashes quoted from before then no
       longer exist. For example, `9ab9d80` is now `5a28e5e`.
     - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
       origin/main.
-  - **Not yet committed (13 Dec):** the README reorganised around the ESP32, with pictures in
-    `docs/images/` (the user's photos, cropped and resized, plus screenshots); the Pi material
-    moved to `docs/raspberry-pi.md`, with `ctek-pi-snapshot.jpg` in `docs/images/`;
-    `cyd-display/tools/render_screen.py` and `screenshot.py`; a bill of materials in the README;
-    `*.png`/`*.webp` as binary in `.gitattributes`; and this file.
+  - **Not yet committed:** the CYD's stage times from `/charges.json` (`ctek_client.py`,
+    `ctek_stages.py`, `tools/render_screen.py`), the README, and this file (also its git
+    state, updated after the push).
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Stage times** (the user's layout):
@@ -364,22 +365,26 @@ work.
      but it has never been seen lit.
 10. **A history of each charge:** the page (`/charges`) and the CYD's summary (`/charges.json`)
     are done on 12 Dec (see State).
-    - **Still to do, in the CYD's code** (the CYD session's): use `/charges.json`. Today the CYD
-      learns only from what it sees live, or from `/history`, which the ESP32 clears at each
-      restart.
+    - **Stage times from `/charges.json` on the CYD: done 13 Dec,** deployed ~17:28 (COM7).
+      - **How:** `fetch_stages()` in `ctek_client.py` tries `/charges.json` (10 s timeout,
+        `json.load` straight from the socket), and `Stages.from_charges()` takes
+        `current.stages` if its last step is the step `/status` gives. Else it falls back to
+        `/history`, as before.
+      - **Why:** after an ESP32 restart, `/history` held only the start (uptime 1, which the CYD
+        skips), so a CYD started then showed no stage times. Seen at 17:12 on 13 Dec.
+      - **Tested:** made-up cases on the PC, then on the board: `stages from charges.json`,
+        `3 by 17:26  4 17:32  5 19:55  7 19:58`, and the fallback on a 404 and a reset
+        connection. `wifi-mem` stayed ~33.3 KB; free heap ~51–52 KB zoomed.
+      - **A visible change:** `/charges.json` leaves out a step lit for under 15 s before the
+        next, so step 6 (a moment before Float) no longer shows.
+    - **Still to do, in the CYD's code:** learn lengths from `/charges.json`. Today the CYD
+      learns only from its own stage list, which now comes from `/charges.json` when it can.
       - **Lengths:** at start-up, and at each new stage, add `lengths[step]` to `Durations`.
         Each entry is `[start, seconds, program]`; skip any start already learned, as
         `Durations.add` does. The rules match the CYD's own, except that the program must match
         only at the stage's end.
-      - **Stage times:** when `/history` lacks the charge's start, after an ESP32 restart, take
-        them from `current.stages`, each with `time` and `exact`.
-        - **Seen on 13 Dec:** `render_screen.py`, live, showed no stage times at all. The
-          ESP32's `/history` held only its 22:13:27 start (uptime 1, which the CYD skips), and
-          `end_history()` then replaced the provisional `7 by 22:13` with an empty list. The CYD
-          on the wall still had its times, as it hadn't restarted. Once moved to this PC and
-          restarted, the board itself showed none (`screenshot.py`, 17:12 on 13 Dec).
       - **Size:** ~0.5 KB now. At most 10 lengths per step keep it under ~6 KB, fine for the
-        CYD's ~54 KB of free heap.
+        CYD's ~51 KB of free heap. `fetch_charges()` already parses the whole reply.
     - **The PC event logger is now optional:** the card keeps the record, and `/charges` shows
       it.
 

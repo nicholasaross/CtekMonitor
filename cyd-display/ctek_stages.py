@@ -1,9 +1,10 @@
 # ctek_stages.py - when each charging stage began, and when the next might (the CYD display).
 #
-# Stages follows this charge from the ESP32's /history and /status; Durations keeps how long
-# each step has taken (seeds from the PC's logs, plus what the CYD sees, in flash), for an
-# estimate of when the next stage starts. Part of ctek_client.py, split out to keep each
-# module small enough to compile on the board without starving the WiFi driver of memory.
+# Stages follows this charge from the ESP32's /charges.json (or /history) and /status;
+# Durations keeps how long each step has taken (seeds from the PC's logs, plus what the CYD
+# sees, in flash), for an estimate of when the next stage starts. Part of ctek_client.py, split
+# out to keep each module small enough to compile on the board without starving the WiFi
+# driver of memory.
 
 import json
 import time
@@ -89,10 +90,12 @@ class Stages:
     """When each charging stage began in this charge, oldest first:
     [(step, "HH:MM", exact, start in seconds or None, program, power on)].
 
-    Built from the ESP32's /history (its last 100 changes, since it last started), and kept
-    up to date from /status in between. A new charge starts when the step goes to 0 or drops.
-    `exact` is False for a stage already under way when the history begins (the ESP32 had just
-    started, or the change has scrolled out): it began by that time, not at it.
+    Built from the ESP32's /charges.json, which it works out from its card's log, so it
+    outlasts the ESP32's restarts. Failing that (no card, an older firmware, or a reply that
+    disagrees with /status), from its /history: its last 100 changes, since it last started.
+    Kept up to date from /status in between. A new charge starts when the step goes to 0 or
+    drops. `exact` is False for a stage already under way when the record begins: it began by
+    that time, not at it.
 
     A stage seen to begin and end, with the power on and the same program throughout (so not
     the ESP32 reading a bench), teaches `durations` how long that step takes.
@@ -156,6 +159,23 @@ class Stages:
         self.list, self._new = self._new, None
         self.wanted = False
         self._learn()
+
+    def from_charges(self, current):
+        """Takes this charge's stages from /charges.json's `current`: {"mode", "stages":
+        [{"step", "time", "exact"}, ...]}. Its charges need the power on, and it leaves out a
+        step lit for under 15 s before the next. Returns False, changing nothing, if it has no
+        charge or its last stage isn't the step /status gives now."""
+        stages = current.get("stages") if current else None
+        if not stages or stages[-1].get("step") != self._last:
+            return False
+        d = {"mode": current.get("mode", "none"), "power": "on"}
+        new = []
+        for s in stages:
+            self._add(new, s.get("step") or 0, s.get("time"), bool(s.get("exact")), d)
+        self.list = new
+        self.wanted = False
+        self._learn()
+        return True
 
     def eta(self, now_iso):
         """The next stage and its estimated start: (step, "~21:27") or (step, "due") once that

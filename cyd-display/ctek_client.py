@@ -3,8 +3,8 @@
 # Shows CTEK's picture of the charger with each of its 14 LEDs drawn lit, off or blinking, as
 # the ESP32 camera in the charger box reports them at /status, with the step, the ESP32's WiFi
 # strength, the program and the age of the reading as text below. Both views also list
-# when each stage of this charge began, from the ESP32's /history, and an estimate of when the
-# next one starts, from how long each step has taken before. The BOOT button or a tap switches
+# when each stage of this charge began, from the ESP32's /charges.json (or /history), and an
+# estimate of when the next one starts, from how long each step has taken before. The BOOT button or a tap switches
 # between two views: zoomed on the lights, and the whole charger.
 #
 # Pictures: tools/make_art.py turns the photo into, per view, a base picture with every LED
@@ -51,11 +51,13 @@ try:
 except ImportError:
     DEMO = False
 HISTORY_URL = STATUS_URL.rsplit("/", 1)[0] + "/history"   # the ESP32's last 100 changes
+CHARGES_URL = STATUS_URL.rsplit("/", 1)[0] + "/charges.json"   # each charge, from its card
 
 from boards import init_display
 from ctek_board import Board
 
 HTTP_TIMEOUT_S = 4       # the box's WiFi loses packets while charging hard: don't hang
+CHARGES_TIMEOUT_S = 10   # /charges.json reads the card's whole log: 0.34 s for 572 lines
 TICK_MS = 50             # how often the wait loop runs Board.tick
 INPUT_POLL_MS = 15
 PRESS_DEBOUNCE_MS = 300
@@ -171,7 +173,7 @@ def connect_wifi(board):
     return None
 
 
-def _http_open(url):
+def _http_open(url, timeout=HTTP_TIMEOUT_S):
     """Sends a minimal HTTP/1.0 GET and returns the socket. The URL needs an IP address:
     MicroPython here can't resolve local host names."""
     _, _, rest = url.partition("://")
@@ -179,7 +181,7 @@ def _http_open(url):
     host, _, port = hostport.partition(":")
     addr = socket.getaddrinfo(host, int(port) if port else 80)[0][-1]
     s = socket.socket()
-    s.settimeout(HTTP_TIMEOUT_S)
+    s.settimeout(timeout)
     try:
         s.connect(addr)
         s.send(("GET /" + path + " HTTP/1.0\r\nHost: " + host +
@@ -214,6 +216,36 @@ def fetch_history(url, stages):
         return n
     finally:
         s.close()
+
+
+def fetch_charges(url, stages):
+    """This charge's stages from /charges.json into `stages`. False if it has none that agree
+    with /status, e.g. with no card in the ESP32. Parsed straight from the socket: the reply
+    grows with the stage lengths it lists (at most 10 per step), and isn't held whole."""
+    s = _http_open(url, CHARGES_TIMEOUT_S)
+    try:
+        status = s.readline()
+        if b" 200 " not in status:
+            raise OSError("HTTP " + status.decode().strip())
+        while s.readline() not in (b"", b"\r\n"):   # the headers
+            pass
+        data = json.load(s)
+    finally:
+        s.close()
+    return stages.from_charges(data.get("current"))
+
+
+def fetch_stages(stages):
+    """This charge's stage times: from /charges.json, which the ESP32 works out from its card's
+    log and so outlasts its restarts; else from /history, its changes since it last started.
+    Returns where they came from."""
+    try:
+        if fetch_charges(CHARGES_URL, stages):
+            return "charges.json"
+    except Exception as exc:
+        print("charges.json failed:", exc)
+    gc.collect()
+    return "history (%d changes)" % fetch_history(HISTORY_URL, stages)
 
 
 def http_get_json(url):
@@ -291,8 +323,8 @@ def run():
                         if board.stages.want_history():
                             gc.collect()
                             try:
-                                n = fetch_history(HISTORY_URL, board.stages)
-                                print("history: %d changes, stages %s" % (n, board.stages.list))
+                                source = fetch_stages(board.stages)
+                                print("stages from %s: %s" % (source, board.stages.list))
                                 board.redraw_text()
                             except Exception as exc:
                                 print("history failed:", exc)
