@@ -1,4 +1,4 @@
-# CtekPiCamera: notes for Claude
+# CtekMonitor: notes for Claude
 
 Cameras watching a **CTEK MXS 5.0** battery charger. It sits in a waterproof box outdoors,
 charging the car, with an ESP32-S3 camera reading its LEDs. `README.md` is the full reference
@@ -40,27 +40,22 @@ work.
 ## State on 2026-12-12 at ~22:10
 
 - **Git:**
-  - **History rewritten again on 13 Dec, locally only, to prepare the repo for going public:**
-    - **What changed:** every commit's author and committer email is now the GitHub no-reply
-      address, and the mesh access point's hardware address is out of the README. Nothing else:
-      the old and new `main` trees differ only in that line, and messages, dates and order match.
-    - **Hashes:** all 28 commits changed. Local main is `d947df4` (it was `db078bb`).
-    - **This repo's git config** sets `user.email` to the no-reply address. The global config
-      still has the user's own address.
-    - **The old commits are still here:** under `refs/original/` (from `git filter-branch`),
-      in `origin/main`, and in the reflog. Delete them only once the new repo is pushed and
-      checked.
-  - **GitHub (private):** still the history before this rewrite (`main` = old `db078bb`).
-    GitHub also still serves commits from before the 12 Dec rewrite by hash, and those have the
-    WiFi name in the README. Checked 13 Dec on one of them: no password or OTA key.
-  - **To go public (the user's steps on GitHub):** delete the GitHub repo and create it again,
-    empty; push the new `main` (`git push -u origin main`); check it; then make it public.
-    Don't force-push over the old repo: its old commits would stay reachable by hash.
-    - **Other clones:** any other clone needs a fresh clone afterwards.
-  - **Not yet committed:** licence notices beside `cyd-display/lib/writer.py` and
-    `dotmatrix19.py`, a README note on other people's work in the repo, and this file.
-  - **Still the user's to decide:** a licence for the project itself (there's none), and
-    whether CTEK's product photo and the CYD art made from it should be public.
+  - **The repo:** https://github.com/nicholasaross/CtekMonitor, **public** since 13 Dec, under
+    the MIT License (`LICENSE`, the user's). Renamed from CtekPiCamera, whose GitHub repo the
+    user deleted. The local folder is still `D:\Projects\CtekPiCamera`.
+  - **Its history:** GitHub's "Initial commit" (the licence), merged with this project's history
+    as rewritten on 13 Dec.
+    - **The 13 Dec rewrite:** every commit's email is the GitHub no-reply address, and the mesh
+      access point's hardware address is out of the README. The trees otherwise matched exactly.
+    - **Earlier, on 12 Dec:** the WiFi name was taken out of the README. Hashes from before
+      either rewrite no longer exist.
+  - **Old commits, on this PC only:** under `refs/original/` (from `git filter-branch`) and in
+    the reflog, with the old email and the WiFi name. **Never push them.** Delete them when
+    convenient (`git update-ref -d` each `refs/original/` ref, expire the reflog, `git gc`).
+  - **This repo's git config** sets `user.email` to the no-reply address. The global config
+    still has the user's own address.
+  - **Still the user's to decide:** whether CTEK's product photo and the CYD art made from it
+    should stay in the public repo.
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Stage times** (the user's layout):
@@ -405,6 +400,7 @@ work.
      `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Commits use the user's GitHub
      no-reply email (this repo's git config), never their own address.
   4. Then ask whether to update main. On "Yes, update and push", fast-forward main and push.
+     The repo is public: a push publishes at once.
 - **Secrets:** `esp32-camera-stream/secrets.h` (ignored by git) holds `WIFI_SSID`,
   `WIFI_PASSWORD` and `OTA_KEY`. **Never print, log or commit them.** `tools/esp32-ota.ps1` reads
   the key itself and doesn't print it.

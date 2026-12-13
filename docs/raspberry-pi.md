@@ -1,9 +1,10 @@
 # The Raspberry Pi camera (`ctek-pi`)
 
-The project's first camera, which gave it its name: a Raspberry Pi 1 Model B+ with the original
-Raspberry Pi camera, streaming to any browser on the local network. An ESP32-S3 camera board was
-then set up beside it, serving the same stream, so the two could be compared. The ESP32 was
-chosen to watch the charger; it's described in the [README](../README.md).
+The project's first camera, which gave it its first name, CtekPiCamera: a Raspberry Pi 1
+Model B+ with the original Raspberry Pi camera, streaming to any browser on the local network.
+An ESP32-S3 camera board was then set up beside it, serving the same stream, so the two could
+be compared. The ESP32 was chosen to watch the charger; it's described in the
+[README](../README.md).
 
 - **State:** shut down (`shutdown -h`) on 2026-12-11. It needs a power cycle to start, then
   ~3 minutes to the stream.

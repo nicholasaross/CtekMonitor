@@ -1,13 +1,16 @@
-# CtekPiCamera
+# CtekMonitor
 
 A camera that reads a battery charger's lights. A CTEK MXS 5.0 sits in a waterproof box
 outdoors, charging the car. An ESP32-S3 camera board in the same box reads the charger's LEDs:
 the charging step, the program, power and error. It serves the reading as a web page and as
 JSON, logs every change to a microSD card, and a small screen indoors (a CYD) shows it.
 
-The name comes from the first camera, a Raspberry Pi 1 B+ (`ctek-pi`). The two were compared
-side by side, and the ESP32 was chosen. The Pi's setup and the comparison are in
-[docs/raspberry-pi.md](docs/raspberry-pi.md).
+The project began as CtekPiCamera, with a Raspberry Pi 1 B+ (`ctek-pi`) as the camera. The Pi
+and the ESP32 were compared side by side, and the ESP32 was chosen. The Pi's setup and the
+comparison are in [docs/raspberry-pi.md](docs/raspberry-pi.md).
+
+The project is under the MIT License ([LICENSE](LICENSE)), except for the work of others listed
+in [Files in this folder](#files-in-this-folder).
 
 ## How it works, in pictures
 
@@ -111,7 +114,7 @@ Listings change, so check a listing against these notes before buying. The Raspb
 | `docs/images/` | | The pictures in these pages |
 | `pi-camera-stream.py`, `pi-camera-stream.service`, `compare.html`, and in `tools/`: `measure-stream.py`, `latency-clock.py`, `record-latency.py`, `nm-netplan-to-keyfile.sh` | the Pi, or the PC | The Pi's stream and the comparison's tools: see [docs/raspberry-pi.md](docs/raspberry-pi.md#files) |
 
-**Other people's work in this folder:**
+**Other people's work in this folder,** not under this project's licence:
 - **`cyd-display/lib/writer.py`:** Peter Hinch's Writer, under the MIT License; see
   [LICENSE-writer.txt](cyd-display/lib/LICENSE-writer.txt).
 - **`cyd-display/lib/dotmatrix19.py`:** a bitmap version of Daniel Hart's font Dot Matrix,
