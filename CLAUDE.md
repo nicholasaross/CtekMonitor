@@ -2,8 +2,12 @@
 
 Cameras watching a **CTEK MXS 5.0** battery charger. It sits in a waterproof box outdoors,
 charging the car, with an ESP32-S3 camera reading its LEDs. `README.md` is the full reference
-(hardware, setup, measurements, tools); read the relevant section before changing anything. This
-file is the current state, the next steps, and how we work.
+(hardware, setup, measurements, tools), opening with the story in pictures (`docs/images/`)
+and a bill of materials. Keep its links as bare `https://www.amazon.co.uk/dp/<ASIN>`, without
+the user's order-history `ref=` codes.
+The Pi's setup and the Pi/ESP32 comparison are in `docs/raspberry-pi.md`. Read the relevant
+section before changing anything. This file is the current state, the next steps, and how we
+work.
 
 ## Devices
 
@@ -13,33 +17,42 @@ file is the current state, the next steps, and how we work.
   - **Where it is:** in the charger box, powered by a Raspberry Pi 27 W USB-C adapter from the
     box's 4-way power strip. It's on COM3 only when brought indoors.
   - **Firmware:** `esp32-camera-stream/`.
-- **Raspberry Pi 1 B+ `ctek-pi`:** the first camera, now only for comparison.
+- **Raspberry Pi 1 B+ `ctek-pi`:** the first camera, now only for comparison
+  (`docs/raspberry-pi.md`).
   - **Address:** 192.168.1.116.
   - **SSH:** `ssh -i ~/.ssh/ctek-pi_claude claude@ctek-pi` (key only, passwordless sudo).
   - **Boot:** ~3 min to the stream.
 - **CYD `cyd-display/`:** an indoor display of the charger (README "The CYD display").
   - **Board:** RailInfo's second landscape CYD (ESP32-2432S028, ILI9342, no PSRAM), MAC
-    28:05:a5:2e:f3:30, MicroPython 1.27.0. CH340 on COM4 on 12 Dec; ports shuffle, so check
+    28:05:a5:2e:f3:30, MicroPython 1.27.0. CH340 on COM4 on 12 Dec, COM7 on 13 Dec (plugged into this PC); ports shuffle, so check
     the MAC (`mpremote connect COMx exec` with `network.WLAN().config('mac')`).
   - **Shared with RailInfo:** `boards.py` and `lib/` are RailInfo's `clients/cyd` files,
     unchanged, so both clients live on the board. Ours are prefixed `ctek_`, plus `/ctek/`.
+  - **Screenshots** (README "The CYD display"):
+    - **From the board:** `cyd-display/tools/screenshot.py COMx OUT.png [--draw VIEW --at TIME
+      --rssi N]`, with the mpremote tool's Python. It reads the display's memory back over USB
+      without a reset, then resets the board so the client restarts. Each pixel's red byte
+      arrives one pixel late; the tool allows for it.
+    - **Without the board:** `python -I cyd-display/tools/render_screen.py OUT.png [--view
+      whole] [--at TIME --rssi N]` runs `ctek_board.py` on the PC against a stand-in display.
+    - **Checked 13 Dec:** both views drawn by the board matched the PC's in all 76,800 pixels.
 
 ## State on 2026-12-12 at ~22:10
 
 - **Git:**
-  - **Pushed:** main = origin/main = `cfd8c0c`: fixes 1–5 below, the CYD display with stage
-    times, the PC layout copied from the ESP32, the ferrite log results, and docs.
+  - **Pushed:** main = origin/main = `dbae427`: everything up to next steps 9 and 10 (the
+    steps 7–8 threshold, the picture limit, `/charges` and `/charges.json`).
   - **History rewritten on 12 Dec:** the WiFi name was taken out of the README in every commit,
     then main was force-pushed.
     - **Hashes:** all but the first two commits changed, so hashes quoted from before then no
       longer exist. For example, `9ab9d80` is now `5a28e5e`.
     - **Other clones:** any other clone needs a fresh clone, or a `reset --hard` to
       origin/main.
-  - **Not yet committed:**
-    - **Next steps 9 and 10:** the steps 7–8 threshold, the picture limit, the charges page and
-      `/charges.json` (`ctek_charges.cpp`/`.h`), in the firmware and `tools/ctek-leds.ps1`.
-    - **Also:** the new PC layout, `tools/test-charges.js`, `tools/charges-host-test.cpp`, the
-      README and this file.
+  - **Not yet committed (13 Dec):** the README reorganised around the ESP32, with pictures in
+    `docs/images/` (the user's photos, cropped and resized, plus screenshots); the Pi material
+    moved to `docs/raspberry-pi.md`, with `ctek-pi-snapshot.jpg` in `docs/images/`;
+    `cyd-display/tools/render_screen.py` and `screenshot.py`; a bill of materials in the README;
+    `*.png`/`*.webp` as binary in `.gitattributes`; and this file.
 - **CYD display:** the board's autostart (`main.py`) since ~18:19 on 12 Dec, in place of
   RailInfo. See Next steps 7.
   - **Stage times** (the user's layout):
@@ -360,6 +373,11 @@ file is the current state, the next steps, and how we work.
         only at the stage's end.
       - **Stage times:** when `/history` lacks the charge's start, after an ESP32 restart, take
         them from `current.stages`, each with `time` and `exact`.
+        - **Seen on 13 Dec:** `render_screen.py`, live, showed no stage times at all. The
+          ESP32's `/history` held only its 22:13:27 start (uptime 1, which the CYD skips), and
+          `end_history()` then replaced the provisional `7 by 22:13` with an empty list. The CYD
+          on the wall still had its times, as it hadn't restarted. Once moved to this PC and
+          restarted, the board itself showed none (`screenshot.py`, 17:12 on 13 Dec).
       - **Size:** ~0.5 KB now. At most 10 lengths per step keep it under ~6 KB, fine for the
         CYD's ~54 KB of free heap.
     - **The PC event logger is now optional:** the card keeps the record, and `/charges` shows
@@ -400,7 +418,7 @@ file is the current state, the next steps, and how we work.
 - **Windows `ping`:** reports success on "Destination host unreachable"; check for `TTL=`.
 - **Pi:**
   - **Before camera tests, `apt` or `daemon-reload`:** stop `pi-camera-stream` first, or the
-    watchdog can reset the Pi (README "Known issues").
+    watchdog can reset the Pi (`docs/raspberry-pi.md` "Known issues").
   - **libcamera tuning changes:** a modified tuning is read once per process, so test each
     setting in a fresh one.
 - **`pkill -f <pattern>` over SSH:** can kill its own shell, so check afterwards.

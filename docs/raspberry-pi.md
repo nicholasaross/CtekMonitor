@@ -1,0 +1,397 @@
+# The Raspberry Pi camera (`ctek-pi`)
+
+The project's first camera, which gave it its name: a Raspberry Pi 1 Model B+ with the original
+Raspberry Pi camera, streaming to any browser on the local network. An ESP32-S3 camera board was
+then set up beside it, serving the same stream, so the two could be compared. The ESP32 was
+chosen to watch the charger; it's described in the [README](../README.md).
+
+- **State:** shut down (`shutdown -h`) on 2026-12-11. It needs a power cycle to start, then
+  ~3 minutes to the stream.
+- **What the comparison found** (see [Comparing the two cameras](#comparing-the-two-cameras)):
+  - **The Pi has the better camera:** a 5 MP sensor scaled down and encoded in hardware, a full
+    10 fps to a viewer, and about half the latency (~190 ms against ~365 ms).
+  - **The ESP32 suits the box:** its stream is up ~5 s after power-on, against the Pi's
+    ~3 minutes. It has WiFi built in and runs from a USB-C adapter. It also reads the charger's
+    lights itself and logs them to its microSD card, which needs little picture quality.
+
+| URL | What it gives you |
+|---|---|
+| http://ctek-pi:8000/ | Web page with the live stream |
+| http://ctek-pi:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
+| http://ctek-pi:8000/snapshot.jpg | The latest single frame as a JPEG |
+
+Stream: 640×480 at ~9–10 fps, ~200 KB/s per viewer. A sample frame:
+
+![A frame from the Pi's stream](images/ctek-pi-snapshot.jpg)
+
+## Files
+
+| File | Installed on the Pi as | Purpose |
+|---|---|---|
+| `pi-camera-stream.py` | `/usr/local/bin/pi-camera-stream.py` | Picamera2 capture + hardware MJPEG encoder + small HTTP server |
+| `pi-camera-stream.service` | `/etc/systemd/system/pi-camera-stream.service` | systemd unit: starts the stream on boot, restarts it if it crashes |
+| `tools/nm-netplan-to-keyfile.sh` | `/root/nm-netplan-to-keyfile.sh` (one-off, already run) | Moves the WiFi connection from netplan to a native NetworkManager keyfile, rolling back automatically if WiFi doesn't reconnect (see [Tuning](#tuning)) |
+| `compare.html` | (open on the PC) | Both live streams side by side |
+| `tools/measure-stream.py` | (run on the PC) | Reads both streams at once and reports frame rate, frame timing, frame size and bandwidth |
+| `tools/latency-clock.py` | (run on the Pi when needed, from `/tmp`) | Serves a millisecond clock page for latency tests; the page keeps in step with the server's clock |
+| `tools/record-latency.py` | (run on the PC) | Saves every frame from both streams, named by its arrival time on the latency clock |
+
+Paths in this page are from the repository's top folder, where the commands are run.
+
+## Hardware
+
+- **Board:** Raspberry Pi 1 Model B+ Rev 1.2 (BCM2835, single-core ARMv6 at 700 MHz, 512 MB RAM)
+- **Camera:** Raspberry Pi Camera v1.3 (OmniVision OV5647 sensor)
+  - **Cable at the Pi end** (the CAMERA connector, between HDMI and the audio jack): the silver contacts face the HDMI port.
+  - **Cable at the camera end:** the silver contacts face the camera's circuit board. It was originally fitted the wrong way round here, so the camera wasn't detected.
+- **Network:** D-Link USB WiFi adapter (Ralink rt2800usb driver, MAC `00:26:5A:7F:AA:5B`). The B+ has no built-in WiFi. The Pi gets its address by DHCP (last seen at `192.168.1.116`), and the hostname resolves as `ctek-pi` / `ctek-pi.lan`. The WiFi profile is the NetworkManager keyfile `/etc/NetworkManager/system-connections/<network name>.nmconnection` (not netplan; see [Tuning](#tuning)).
+
+## Operating system
+
+Raspberry Pi OS 13 "Trixie", 32-bit (Raspbian), kernel 6.18 `rpi-v6`. The Pi boots to a
+**text console without the desktop** to save CPU and memory (see [Tuning](#tuning)).
+
+## SD card
+
+- **Current card:** SanDisk 32 GB (`SL32G`, made 05/2016, before the A1 rating existed).
+- **The B+'s card reader is the speed limit.** It runs the card at 50 MHz "high-speed", 4-bit,
+  so about **25 MB/s maximum** for any card. Small 4 KB reads measured ~2 MB/s (~500 reads/s).
+- **Space used (2026-12-09):** about **3.9 GB** (3.8 GB system, 98 MB boot), most of it
+  programs in `/usr`. It grows very little: logs are capped at 64 MB, there's no swap file, no
+  video is stored, and the planned LED reader's data would be under 1 MB a year.
+- **Reclaimable if ever needed:** `sudo apt clean` (~126 MB), the unused `rpi-v7` and `rpi-v8`
+  kernels, and the desktop packages (~1 GB+).
+
+### Recommended replacement card
+
+| Card | Part number | Verdict |
+|---|---|---|
+| **Kingston Industrial microSD 8 GB** | `SDCIT2/8GB` (`SDCIT2/8GBSP` without adapter) | **First choice.** A1, U3, V30; pSLC flash, ~1,920 TB written endurance; −40 to 85 °C; 3-year warranty |
+| Transcend Industrial 8 GB (USD410M) | `TS8GUSD410M` | Alternative. A1, industrial MLC, but only U1 (lower rated speeds) |
+| SanDisk Industrial 8 GB | (various) | Avoid: not A1-rated |
+
+- **Size:** 8 GB fits with ~3 GB to spare. 16 GB leaves room for a future OS upgrade.
+- **Expect a modest gain, not a dramatic one.** Booting and loading programs is mostly small
+  random reads, which A1 guarantees a minimum rate for. Sequential ratings (80–100 MB/s) are
+  wasted behind the 25 MB/s reader.
+- **A good 32 GB A1/A2 card** (Raspberry Pi's own, or Samsung PRO Endurance) performs about the
+  same on this Pi, is often cheaper, and needs no shrinking. The Kingston's advantages are
+  endurance and its industrial-grade build, which suit an always-on device.
+
+### Moving to a smaller card
+
+The system partition was expanded to fill the 32 GB card, so a byte-for-byte image won't fit a
+smaller one. Options:
+
+1. **Clone on the Pi**, with the new card in a USB card reader, using a tool that copies files
+   rather than the raw card.
+2. **Shrink the image on a Linux machine** (e.g. PiShrink), then write it to the new card.
+3. **Fresh install** with Raspberry Pi Imager, then reapply the setup described in this page.
+
+## Access
+
+| Account | Purpose | Login |
+|---|---|---|
+| `ctek-controller` | Owner account | Password (set in Raspberry Pi Imager) |
+| `claude` | Admin account used by Claude Code | SSH key only: no password, passwordless `sudo`, member of `video` |
+| `camstream` | System account the stream service runs as | No login; member of `video` |
+
+The `claude` key pair lives on the Windows PC at `~\.ssh\ctek-pi_claude` (ed25519, no passphrase).
+
+```powershell
+ssh -i ~\.ssh\ctek-pi_claude claude@ctek-pi
+```
+
+To remove the `claude` account:
+
+```bash
+sudo deluser --remove-home claude && sudo rm /etc/sudoers.d/010_claude-nopasswd
+```
+
+## Camera setup
+
+In `/boot/firmware/config.txt` (the original is saved as `config.txt.bak-before-camera`):
+
+```ini
+camera_auto_detect=0      # was 1
+[all]
+dtoverlay=ov5647          # load the v1.3 camera driver explicitly
+```
+
+Check the camera is detected:
+
+```bash
+rpicam-hello --list-cameras     # should list: 0 : ov5647 [2592x1944 ...]
+```
+
+### Why the stream reads the sensor at 1296×972
+
+The OV5647's native **640×480 mode is broken on this Pi**: frames arrive with magenta and green
+banding, the bottom ~40% is missing, and capture then stalls. The 1296×972 and 2592×1944 modes
+are clean. The stream therefore reads out the 1296×972 binned mode and lets the ISP scale it to
+640×480 (`STREAM_SENSOR_MODE=1296x972`). Don't change this to 640x480.
+
+### PipeWire must not touch the camera
+
+WirePlumber (part of the PipeWire audio/video service) has a libcamera monitor that opens the
+camera devices. That interrupted captures, which then stalled. It is disabled for all users by
+`/etc/wireplumber/wireplumber.conf.d/50-disable-libcamera.conf`:
+
+```
+wireplumber.profiles = {
+  main = {
+    monitor.libcamera = disabled
+  }
+}
+```
+
+PipeWire and WirePlumber are also masked for the `claude` user (`systemctl --user mask ...`), so
+SSH logins don't start them.
+
+## The stream service
+
+The service runs `python3 /usr/local/bin/pi-camera-stream.py` as `camstream`. The script uses
+Picamera2 with a YUV420 main stream and `MJPEGEncoder`, which uses the Pi's hardware JPEG
+encoder.
+
+Settings are environment variables in the service file:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `STREAM_WIDTH` / `STREAM_HEIGHT` | 640 / 480 | Output size |
+| `STREAM_FPS` | 10 | The B+ manages ~9–10 fps; 15 gives no real gain |
+| `STREAM_PORT` | 8000 | |
+| `STREAM_SENSOR_MODE` | 1296x972 | See above; avoid 640x480 |
+
+Useful commands on the Pi:
+
+```bash
+systemctl status pi-camera-stream
+sudo journalctl -u pi-camera-stream -b          # this boot's log
+sudo journalctl -u pi-camera-stream -b -1       # previous boot's log
+```
+
+### Updating the stream from this PC
+
+```powershell
+scp -i ~\.ssh\ctek-pi_claude pi-camera-stream.py pi-camera-stream.service claude@ctek-pi:/tmp/
+```
+
+```powershell
+ssh -i ~\.ssh\ctek-pi_claude claude@ctek-pi "sudo systemctl stop pi-camera-stream && sudo install -m 755 /tmp/pi-camera-stream.py /usr/local/bin/ && sudo install -m 644 /tmp/pi-camera-stream.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl start pi-camera-stream"
+```
+
+The stream is stopped **before** `daemon-reload`, so systemd's reload doesn't overrun the
+watchdog. See [Known issues](#known-issues).
+
+## Tuning
+
+Changes made to cut boot time and free memory and CPU:
+
+| Change | How | Undo |
+|---|---|---|
+| Boot to console, no desktop | `raspi-config nonint do_boot_behaviour B2` | `sudo raspi-config nonint do_boot_behaviour B4` (desktop with auto-login, as originally set up) |
+| No console auto-login | Removed `/etc/systemd/system/getty@tty1.service.d/autologin.conf` | Restored by the `B4` command above |
+| cloud-init off (only needed for Imager's first-boot setup) | `/etc/cloud/cloud-init.disabled` | `sudo rm /etc/cloud/cloud-init.disabled` |
+| Desktop display tests off | `systemctl disable rp1-test glamor-test` | `sudo systemctl enable rp1-test glamor-test` |
+| NFS services off (port 111 closed) | `systemctl disable --now rpcbind.socket rpcbind.service nfs-blkmap.service nfs-client.target` | `sudo systemctl enable --now rpcbind.socket nfs-client.target` |
+| Persistent logs | `/etc/systemd/journald.conf.d/90-persistent-storage.conf`: `Storage=persistent`, `SystemMaxUse=64M`, `SyncIntervalSec=30s` | Delete the file, then `sudo systemctl restart systemd-journald` |
+| Swap: plain zram, `rpi-swap` replaced | `rpi-swap-generator` masked (`/etc/systemd/system-generators/rpi-swap-generator -> /dev/null`). Static config in `/etc/systemd/zram-generator.conf.d/20-rpi-swap-zram0-ctrl.conf`: zram0, size = RAM (426 MB), zstd, priority 100, no backing file. `/var/swap` deleted. | Delete both files and reboot. `rpi-swap` recreates `/var/swap`. |
+| WiFi as a native NetworkManager keyfile, not netplan | `tools/nm-netplan-to-keyfile.sh`: `/etc/NetworkManager/system-connections/<network name>.nmconnection`. `/etc/netplan/` is empty; the original is in `/root/netplan-backup/`. | Copy the backup into `/etc/netplan/`, delete the keyfile, then `sudo systemctl restart NetworkManager` (stream stopped first) |
+
+**Why the swap and WiFi changes help.** Each `systemctl daemon-reload` re-runs about 20
+systemd generators. On this B+ just starting a program takes ~1 s, and `rpi-swap-generator`
+took **14 s**, because it starts Python. `rpi-swap` also re-sized and re-initialised the
+`/var/swap` writeback file at every boot (`rpi-resize-swap-file`, ~48 s), using Python and Perl,
+yet nothing was ever written back to it. Separately, Raspberry Pi OS's NetworkManager (built with
+netplan support) runs a netplan "split/dedup" pass at every start while any netplan-generated
+connection exists. Each pass is `netplan generate` plus a `daemon-reload`, three of them, which
+added ~2 minutes to boot. With no netplan connections it does just one.
+
+Effect, measured on 2026-12-09:
+
+| | Original (desktop, auto-login, cloud-init) | After service trimming | After swap + WiFi changes |
+|---|---|---|---|
+| Boot (`systemd-analyze`) | 6 min 28 s | 5 min 9 s | **2 min 44 s** |
+| `NetworkManager.service` at boot | 2 min 20 s | 2 min 46 s | **1 min 2 s** |
+| systemd reloads at boot | 3 × 30–45 s | 3 × 30–45 s | **1 × 22 s** |
+| Camera ready after its service starts | ~4 min | ~15 s | ~20 s |
+| Stream available after power-on | ~6½–10 min | ~5 min | **~3 min** |
+| Free memory (`available`) | 186 MB | 278 MB | 281 MB |
+| Idle CPU with the stream running | ~23% | ~46% | ~46% |
+
+The biggest remaining boot items are `NetworkManager.service` (~1 min, of which ~22 s is its
+one remaining netplan reload) and the SD card itself (~35 s).
+
+The 40 package updates installed on 2026-12-09 were security and bug fixes (OpenSSL, glibc,
+D-Bus, wpa_supplicant, ffmpeg and WiFi firmware for other chips). None were kernel, boot firmware
+or camera updates. The first two attempts were cut short by watchdog resets (see
+[Known issues](#known-issues)). With the stream stopped, they completed cleanly.
+
+## Known issues
+
+- **The watchdog resets the Pi if `systemctl daemon-reload` runs while it's busy.**
+  - **The watchdog:** Raspberry Pi OS enables the hardware watchdog with `RuntimeWatchdogSec=1m`
+    (`/usr/lib/systemd/system.conf.d/40-rpi-enable-watchdog.conf`).
+  - **Reloads are slow:** on this B+, every `daemon-reload` takes **~10–20 s** because systemd
+    re-runs about 17 generators. That's down from ~25–45 s before `rpi-swap-generator` was masked
+    (see [Tuning](#tuning)).
+  - **Load pushes it past the limit:** with the camera stream also using the CPU, a reload can
+    pass 60 s, and the watchdog hard-resets the Pi. Note that `systemctl enable`/`disable`,
+    `raspi-config` and many package installers reload too.
+  - **Every unexplained reboot so far was this.** Logs persist, so after an unexpected reboot
+    check `sudo journalctl -b -1 -e`. If the log ends at `Reloading...`, it was the watchdog.
+  - **Rule:** stop the stream first (`sudo systemctl stop pi-camera-stream`) before running `apt`
+    upgrades, enabling or disabling services, or using `raspi-config`. Start it again afterwards,
+    or reboot.
+  - **Possible permanent fix (not applied):** raise the limit, e.g. a
+    `/etc/systemd/system.conf.d/50-watchdog.conf` with `[Manager]` and `RuntimeWatchdogSec=3min`.
+- **Slow start-up.** Allow ~3 minutes after power-on for the stream to appear.
+- **WiFi roaming.** The adapter regularly switches between mesh access points. This is harmless,
+  but it can drop SSH sessions. Run long jobs on the Pi with `systemd-run` or `nohup`.
+- **CPU-bound.** The stream process uses ~40–50% of the single core with no viewers. A Pi Zero 2 W
+  or any Pi 4/5 would manage 1080p30 from this camera. A Pi 5 needs a 15-pin to 22-pin
+  "standard to mini" camera cable.
+
+## Comparing the two cameras
+
+- **`compare.html`:** open it in a browser on the local network to see both live streams side by
+  side. If a name doesn't resolve, pass addresses: `compare.html?pi=192.168.1.116&esp=192.168.1.229`.
+- **`tools/measure-stream.py`:** reads both streams at the same time (default 30 s), so they get
+  the same network conditions. It reports connect time, time to first frame, snapshot time,
+  resolution, frame rate, frame interval and its variation, longest gap, frame sizes and
+  bandwidth. `--save DIR` keeps one frame from each camera.
+
+```powershell
+python tools/measure-stream.py -t 60 --save shots
+```
+
+### How latency is measured
+
+Latency here is the time from the scene changing to the whole frame having arrived on the PC.
+A browser then adds its own decode and display time.
+
+1. Run `tools/latency-clock.py` on the Pi (see its header) and open `http://ctek-pi:8080/` on a
+   phone held in front of both cameras. The page shows the time six times, and keeps in step with
+   the Pi's clock rather than the phone's.
+2. `python tools/record-latency.py shots/latency` reads both streams for 10 s and saves every
+   frame. Its file name is the clock time it finished arriving, using the same clock: the script
+   measures this PC's offset from it first. This PC's own clock was ~0.5 s off internet time,
+   so the shared clock matters.
+3. Read the clock in a sample of frames by eye; latency is the file name minus the time in the
+   picture. The last digit or two blur because the page redraws faster than the camera's
+   exposure, so a reading is good to ~20 ms.
+
+The absolute figures carry up to ~±30 ms from the two clock syncs, plus the phone screen's own
+display delay (~10–30 ms, which makes both cameras look slower). The difference between the two
+cameras doesn't depend on either.
+
+### Results
+
+Measured on 2026-12-10 with the two cameras side by side, pointed at the same corner of a room
+lit by a lamp and fading daylight. The stream figures come from two 60 s `measure-stream.py`
+runs that read both cameras at the same time; where there are two numbers, they are run 1 / run 2.
+During both runs a Chrome tab on the PC was also watching the ESP32, so it was serving two
+viewers while the Pi served one.
+
+| | Raspberry Pi 1 B+ (`ctek-pi`) | ESP32-S3 (`ctek-esp32`) |
+|---|---|---|
+| Camera sensor | OV5647, 5 MP, read out at 1296×972 and scaled down | GC0308, 0.3 MP, 640×480 is its full resolution |
+| JPEG encoding | Pi's hardware encoder | Software on the ESP32: ~83 ms per frame alone, ~90 ms with two viewers |
+| Stream | 640×480 | 640×480 |
+| Frames made | ~9–10 fps | 10 fps alone (11.4 fps maximum); 9.2–9.8 fps with two viewers |
+| Frame size (same scene) | 18.5 / 18.8 KB | 14.9 / 17.4 KB (quality 50; ~22 KB in a brighter scene) |
+| One viewer receives | **9.9 / 10.0 fps**, ~185 KB/s | **7.3 / 8.6 fps**, ~127 KB/s (7.8 fps earlier with no other viewer) |
+| Frame interval spread (std dev) | 37 / 38 ms | 134 / 50 ms |
+| Longest gap between frames | 651 / 363 ms | 2165 / 330 ms (the 2.2 s stall didn't recur) |
+| Two viewers, each | not measured | 6.9 fps, ~150 KB/s |
+| Snapshot request (median) | ~100 ms | 127–207 ms |
+| **Latency** (scene → frame received on the PC; 10 s run, ~20 frames read) | **~190 ms** (177–200 ms); ~570 ms at worst during a 1 s delivery stall, back to normal within a second | **~365 ms** (275–440 ms, varies frame to frame) |
+| Stream available after power-on | **~3 min** | **~4–5 s** (WiFi joins in ~4 s) |
+| Free memory | 281 MB | 202 KB internal RAM, 6.6 MB PSRAM |
+| WiFi | USB adapter (rt2800usb) | Built in, 2.4 GHz, ~−40 dBm here |
+
+Picture, same scene:
+
+| | Raspberry Pi | ESP32 |
+|---|---|---|
+| Field of view | ~54°×41° (Camera v1.3 lens) | About the same angle per pixel: matching objects are about the same size. Portrait while the board lies on its side (the picture is rotated 90°) |
+| Colour, room scene | Cool: black objects look blue, the lamp-lit wall green-yellow | With the green fix: lamp light warm yellow, black objects neutral, the wall olive. Before it: a strong orange-pink cast |
+| Colour, white card (see below) | Shadowed patch blue (b* −7 to −10); lamp-lit band **green** (a* −5 to −8) | **Near neutral under both lights** with the green fix (a* −0.8 to −0.2); before the fix, magenta (a* +15.6) |
+| Detail | Clean, little noise, smooth gradients; close objects are out of focus (fixed-focus lens) | Sharper on close objects (small print readable where the Pi's is blurred); more noise and visible JPEG blocks at quality 50 |
+
+**Why the ESP32 is ~175 ms slower:** each frame is encoded in software (~90 ms). Sending it then
+takes ~120 ms, since ~15 KB goes out at ~130 KB/s (see
+[Why a viewer gets ~8 fps](../README.md#why-a-viewer-gets-8-fps-not-10)). On top of that, a frame can wait
+up to one more frame time for the previous send to finish, which is why its latency varies by
+~170 ms. The Pi encodes in hardware and sends faster. In the latency run, the ESP32's left and
+right copies of the clock read one screen refresh (~17 ms) apart: with the board on its side, its
+sensor reads the picture out from one side to the other.
+
+**White card:** a sheet of white paper ~20 cm from both cameras, in the evening with the room
+lamp on. Most of the sheet was in a sharp-edged shadow, lit by cooler light than the lamp, with
+a lamp-lit band along two edges. Both cameras were measured on the same shadowed patch, just
+above a phone lying on it, in 5–7 snapshots each. Both white balances were automatic. Nothing
+was clipped, and readings varied by less than 1 between snapshots.
+
+| | Raspberry Pi | ESP32 before the fix | ESP32 with the green fix |
+|---|---|---|---|
+| Mean RGB | 179, 189, 204 | 230, 200, 228 | 227, 230, 232 |
+| CIELAB L*, a*, b* | 76.2, −0.2, −9.1 | 83.7, +15.6, −10.3 | 91.1, −0.8, −1.4 |
+| R/G, B/G | 0.95, 1.08 | 1.15, 1.14 | 0.99, 1.01 |
+| Colour error (√(a*² + b*²)) | 9.1 | 18.7 | **1.6** |
+
+A perfect render of white paper has a* and b* near 0. A difference of about 2 is just visible,
+and over 10 is obvious.
+
+- **The ESP32 was strongly magenta** (a* +15.6): its green came out ~13% below red and blue.
+  The tint was in the sensor's own output, not added by the ESP32's JPEG encoding: the raw
+  frame's colour for the same patch (`y 410 9 100 120` over USB) was Cb +5, Cr +15, matching
+  the JPEG. Auto white balance doesn't correct it, and it resets its own green gain (0x5B) to
+  0x40 if that's changed.
+- **The fix:** raise the sensor's green pre-gains, registers 0x53 and 0x56 (the two green pixels
+  of each 2×2 block; 0x80 = ×1). Auto white balance leaves them alone. Measured on the card with
+  auto white balance running:
+
+  | Green pre-gain | 0x80 (×1) | 0x88 | 0x8C | **0x90 (×1.125)** | 0x94 |
+  |---|---|---|---|---|---|
+  | a*, b* | +14.6, −5.9 | +7.2, −0.1 | +3.6, +1.0 | **+0.1, +3.1** | −3.9, +4.5 |
+
+  The firmware now sets 0x90 at start-up (`GC0308_GREEN_GAIN`). After a restart, auto white
+  balance settled near neutral (a* −0.8, b* −1.4). Checked under evening lamp light only.
+- **The Pi's blue on that patch is mostly the light, not a fault.** The Pi balances for the
+  lamp, the main light in its view, and renders the lamp-lit band of the same sheet close to
+  neutral on the blue–yellow axis (b* +1 to +3). A patch lit by cooler light then comes out blue
+  under that same white balance. The ESP32 corrects the lamp less: it shows the shadowed patch
+  neutral and the lamp-lit band warm (raw Cb −12, Cr +5 with exposure halved to avoid clipping).
+  Under mixed light, both are defensible.
+- **The Pi is green under the lamp.** In a second run, the card was moved further into the
+  lamp's light. A soft shadow still covered most of it, with a directly lit band along the top
+  that both cameras could see. On that band both agree on warmth (b* +2.4 Pi, +2.6 ESP32), but
+  the Pi reads a* −8.2 against the ESP32's −0.5. On the rest of the card the Pi reads a* −2.4 to
+  +0.8, b* −6.5 to −7.6, and the ESP32 a* −0.5 to −0.2, b* −2.9 to +2.6. The ESP32 is near neutral
+  under both lights, though its green fix was set under only one, so it's a fair reference.
+  The Pi renders the lamp's light ~8% too green relative to the other light, which no single
+  white balance can correct. That points to the Pi's colour matrix not suiting this lamp's
+  (probably LED) spectrum.
+- **Tuning tried on the Pi**, each with auto white balance:
+  - **`sensitivity_r` / `sensitivity_b`** only relabel the colour temperature; the gains, and so
+    the picture, stay the same.
+  - **`bias_ct`** 4400 K at `bias_proportion` 0.1 / 0.3 / 1.0 moved the estimate only from
+    3,740 K to 3,860 K (shadowed patch b* −10.9 → −8.1).
+  - **Widening `transverse_pos` / `transverse_neg`** from 0.032 / 0.043 to 0.08 and 0.15, which
+    lets the search go further off the ideal-light curve, left the lamp band green (a* −9.5,
+    −10.4).
+  - **The Incandescent, Tungsten and Indoor modes** were bluer still, at colour errors of 20, 18
+    and 12.5.
+  - **Manual gains** can make one light neutral but not both: about red ×1.08 and blue ×0.88 for
+    the shadowed patch (turning lamp-lit white yellow), or about red ×1.14 and blue ×1.03 for the
+    lamp band (turning the rest magenta).
+
+  So the Pi stays on its standard tuning. A proper fix would recalibrate its colour matrix with
+  a colour chart (for example a ColorChecker) and Raspberry Pi's camera tuning tool. libcamera
+  reads a modified tuning only once per process, so test each setting in a fresh one.
+
+**Still to do:** power draw (needs a USB power meter), and the ESP32's green fix in daylight.
+For the LED reader, the ESP32's white balance would be locked as well as its exposure (0x22
+bit 1).

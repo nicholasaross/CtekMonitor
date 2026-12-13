@@ -1,258 +1,272 @@
 # CtekPiCamera
 
-A live camera stream from a Raspberry Pi 1 Model B+ (`ctek-pi`) with the original
-Raspberry Pi camera, viewable in any browser on the local network.
+A camera that reads a battery charger's lights. A CTEK MXS 5.0 sits in a waterproof box
+outdoors, charging the car. An ESP32-S3 camera board in the same box reads the charger's LEDs:
+the charging step, the program, power and error. It serves the reading as a web page and as
+JSON, logs every change to a microSD card, and a small screen indoors (a CYD) shows it.
 
-| URL | What it gives you |
+The name comes from the first camera, a Raspberry Pi 1 B+ (`ctek-pi`). The two were compared
+side by side, and the ESP32 was chosen. The Pi's setup and the comparison are in
+[docs/raspberry-pi.md](docs/raspberry-pi.md).
+
+## How it works, in pictures
+
+### The charger
+
+![The CTEK MXS 5.0](docs/images/ctek-mxs5.jpg)
+
+The MXS 5.0 shows its progress on its lights (CTEK's product photo):
+- **Steps 1–8:** along the top row, 1–6 orange and 7–8 green.
+- **The program:** below them (motorcycle, car, AGM, Recond).
+- **Power:** green, at the lower left. **Error:** red, at the upper left.
+
+See [The MXS 5.0's lights](#the-mxs-50s-lights).
+
+### The box
+
+![The charger box, open on the bench](docs/images/charger-box.jpg)
+
+The box open on the bench:
+- **The charger:** along the left side.
+- **The 4-way power strip:** across the top, powering the charger and the ESP32's USB-C adapter
+  (right, with its cable coiled).
+- **The ESP32:** the red board at the bottom right, as far from the charger as the box allows,
+  looking across at the charger's lights.
+
+See [The charger box](#the-charger-box-esp32--ctek-mxs-50).
+
+### What the camera sees
+
+![A snapshot from the ESP32 in the closed box](docs/images/esp32-snapshot.jpg)
+
+A snapshot from the ESP32 in the closed box, in Float. At the fixed exposure that brightness
+tuning chose, only the lit LEDs show: steps 1–7 in a row (7 is the green one), car and AGM
+below, and the green power light on the left.
+
+### What the ESP32 makes of it
+
+![The ESP32's charger page](docs/images/esp32-charger-page.png)
+
+The ESP32's own page, http://ctek-esp32:8000/: the reading at the top, and a circle on each LED,
+filled when lit and dashed when off. The ESP32 reads the LEDs itself from every frame, about 10
+times a second, so nothing else needs to be running. See
+[Reading the lights on the ESP32](#reading-the-lights-on-the-esp32).
+
+![The ESP32's charges page](docs/images/esp32-charges-page.png)
+
+http://ctek-esp32:8000/charges lists every charge in the microSD card's log: when each stage
+began and how long it lasted. This is the charge that began on 12 Dec, still in Float the next
+afternoon.
+
+### The display indoors
+
+| Zoomed on the lights | The whole charger |
 |---|---|
-| http://ctek-pi:8000/ | Web page with the live stream |
-| http://ctek-pi:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
-| http://ctek-pi:8000/snapshot.jpg | The latest single frame as a JPEG |
+| ![The CYD's zoomed view, drawn on the PC](docs/images/cyd-zoom.png) | ![The CYD's whole view, drawn on the PC](docs/images/cyd-whole.png) |
+| ![The CYD's zoomed view, photographed](docs/images/cyd-zoom-photo.jpg) | ![The CYD's whole view, photographed](docs/images/cyd-whole-photo.jpg) |
 
-Stream: 640×480 at ~9–10 fps, ~200 KB/s per viewer. `ctek-pi-snapshot.jpg` in this
-folder is a sample frame.
+A CYD (a cheap ESP32 board with a 2.8" screen) asks the ESP32 for the reading every 5 s and
+draws the charger with its LEDs as read. A tap switches between the two views.
+- **Below the picture:** the step and stage, the ESP32's WiFi strength, the program, and when
+  each stage of this charge began.
+- **The top row** is screenshots, read back from the CYD's display memory over USB
+  (`cyd-display/tools/screenshot.py`). The CYD drew them from the readings at 19:58:59 and
+  19:59:20 on 12 Dec. `render_screen.py` draws the same on the PC, pixel for pixel.
+- **The bottom row** is photos of the screen at those moments. Their blue cast comes from the
+  phone's camera: the colours look right on the screen itself.
 
-An ESP32-S3 camera board (`ctek-esp32`) serves the same stream on the same URLs, port, size and
-frame rate, so the two can be compared. See [ESP32-S3 camera](#esp32-s3-camera-ctek-esp32) and
-[Comparing the two cameras](#comparing-the-two-cameras).
+See [The CYD display](#the-cyd-display-cyd-display).
+
+## Bill of materials
+
+| Part | What it does | Notes | Bought from |
+|---|---|---|---|
+| CTEK MXS 5.0 | The charger being watched | 12 V, up to 5 A, 8 charging steps. See [The MXS 5.0's lights](#the-mxs-50s-lights) | [Amazon UK](https://www.amazon.co.uk/dp/B00FC42HAA) |
+| Waterproof outdoor box, with a 4-way power strip | Holds the charger and the ESP32; the strip powers the charger and the ESP32's USB-C adapter | Its label: IP54 with the lid closed and the cables in its seals, which take cables 6.0–9.8 mm across | [Amazon UK](https://www.amazon.co.uk/dp/B0062GTL42) |
+| Freenove ESP32-S3-WROOM camera board, with its camera, a USB-C cable and a microSD card | Reads the charger's lights, serves the pages, logs to the microSD card | Kit FNK0085. The camera is a GC0308 (640×480, no JPEG encoder). `esptool` found an N16R8 module: 16 MB flash, 8 MB PSRAM. The cable is 17 AWG, ~4.5–5 mm across. The card is 1 GB, FAT-formatted; the firmware never formats it. See [Hardware](#hardware) | [Amazon UK](https://www.amazon.co.uk/dp/B0F48DV38M) |
+| Clip-on ferrite cores | Keep the charger's noise off the ESP32's WiFi | A 13 mm one on the ESP32's USB-C cable, with 3 turns near the board; others on the charger's leads. See [WiFi in the box](#wifi-in-the-box) | [Amazon UK](https://www.amazon.co.uk/dp/B01MG8GQ1F) |
+| CYD (ESP32-2432S028) | The display indoors | An original ESP32 with no PSRAM, a 2.8" 320×240 touch screen. This one's panel is an ILI9342. See [The CYD display](#the-cyd-display-cyd-display) | [Amazon UK](https://www.amazon.co.uk/dp/B0FX9F59HF) |
+| Raspberry Pi 27 W USB-C power supply | Powers the ESP32 in the box | 5.1 V, up to 5 A, against the ESP32's well under 1 A | — |
+| USB cable and power for the CYD | | | — |
+
+Listings change, so check a listing against these notes before buying. The Raspberry Pi
+(`ctek-pi`) isn't in this list, since it isn't used: see [docs/raspberry-pi.md](docs/raspberry-pi.md).
 
 ## Files in this folder
 
-| File | Installed on the Pi as | Purpose |
+| File | Runs on | Purpose |
 |---|---|---|
-| `pi-camera-stream.py` | `/usr/local/bin/pi-camera-stream.py` | Picamera2 capture + hardware MJPEG encoder + small HTTP server |
-| `pi-camera-stream.service` | `/etc/systemd/system/pi-camera-stream.service` | systemd unit: starts the stream on boot, restarts it if it crashes |
-| `tools/nm-netplan-to-keyfile.sh` | `/root/nm-netplan-to-keyfile.sh` (one-off, already run) | Moves the WiFi connection from netplan to a native NetworkManager keyfile, rolling back automatically if WiFi doesn't reconnect (see [Tuning](#tuning)) |
-| `esp32-camera-stream/` | (flashed to the ESP32-S3, not the Pi) | Arduino firmware for the ESP32-S3 camera: the same web page, stream and snapshot as the Pi |
-| `compare.html` | (open on the PC) | Both live streams side by side |
-| `tools/measure-stream.py` | (run on the PC) | Reads both streams at once and reports frame rate, frame timing, frame size and bandwidth |
-| `tools/latency-clock.py` | (run on the Pi when needed, from `/tmp`) | Serves a millisecond clock page for latency tests; the page keeps in step with the server's clock |
-| `tools/record-latency.py` | (run on the PC) | Saves every frame from both streams, named by its arrival time on the latency clock |
-| `tools/ctek-leds.ps1` | (run on the PC, PowerShell 7) | Reads the CTEK MXS 5.0's LEDs from the ESP32's snapshots: charging step, program, power, error |
-| `tools/ctek-mxs5-layout.json` | (read by `ctek-leds.ps1`) | Where each charger LED appears in the ESP32's picture, and the brightness threshold |
-| `tools/ctek-events.ps1` | (run on the PC) | Follows the ESP32's live LED readings (`/events`) and logs each change |
-| `tools/esp32-ota.ps1` | (run on the PC) | Builds the ESP32 firmware and installs it over WiFi |
-| `cyd-display/` | (copied to a CYD, not the Pi) | MicroPython client showing the charger's picture with its LEDs as the ESP32 reads them (see [The CYD display](#the-cyd-display-cyd-display)) |
+| `esp32-camera-stream/` | the ESP32-S3 | Arduino firmware: reads the LEDs from every frame, serves the pages, JSON and stream, logs to the microSD card, installs updates over WiFi |
+| `cyd-display/` | the CYD | MicroPython client showing the charger's picture with its LEDs as the ESP32 reads them |
+| `cyd-display/tools/make_art.py` | the PC | Makes the CYD's pictures from CTEK's photo |
+| `cyd-display/tools/screenshot.py` | the PC, with the CYD on USB | Reads the CYD's screen back from its display memory, as a PNG |
+| `cyd-display/tools/render_screen.py` | the PC | Draws the CYD's screen as a PNG with the CYD's own code, without the board |
+| `tools/esp32-ota.ps1` | the PC | Builds the ESP32 firmware and installs it over WiFi |
+| `tools/esp32-serial.py` | the PC | Reads the ESP32's serial log on COM3 without resetting it, and sends it commands |
+| `tools/ctek-events.ps1` | the PC | Follows the ESP32's live LED readings (`/events`) and logs each change |
+| `tools/ctek-leds.ps1` | the PC (PowerShell 7) | Reads the LEDs from the ESP32's snapshots; the PC's copy of discovery |
+| `tools/ctek-mxs5-layout.json` | (read by `ctek-leds.ps1`) | Where each LED appears in the ESP32's picture, and the thresholds |
+| `tools/test-charges.js`, `tools/charges-host-test.cpp` | the PC | Test the charges page's code, and `ctek_charges.cpp` against it |
+| `docs/raspberry-pi.md` | | The Raspberry Pi camera, and how it compared with the ESP32 |
+| `docs/images/` | | The pictures in these pages |
+| `pi-camera-stream.py`, `pi-camera-stream.service`, `compare.html`, and in `tools/`: `measure-stream.py`, `latency-clock.py`, `record-latency.py`, `nm-netplan-to-keyfile.sh` | the Pi, or the PC | The Pi's stream and the comparison's tools: see [docs/raspberry-pi.md](docs/raspberry-pi.md#files) |
 
-## Hardware
+## The charger box (ESP32 + CTEK MXS 5.0)
 
-- **Board:** Raspberry Pi 1 Model B+ Rev 1.2 (BCM2835, single-core ARMv6 at 700 MHz, 512 MB RAM)
-- **Camera:** Raspberry Pi Camera v1.3 (OmniVision OV5647 sensor)
-  - **Cable at the Pi end** (the CAMERA connector, between HDMI and the audio jack): the silver contacts face the HDMI port.
-  - **Cable at the camera end:** the silver contacts face the camera's circuit board. It was originally fitted the wrong way round here, so the camera wasn't detected.
-- **Network:** D-Link USB WiFi adapter (Ralink rt2800usb driver, MAC `00:26:5A:7F:AA:5B`). The B+ has no built-in WiFi. The Pi gets its address by DHCP (last seen at `192.168.1.116`), and the hostname resolves as `ctek-pi` / `ctek-pi.lan`. The WiFi profile is the NetworkManager keyfile `/etc/NetworkManager/system-connections/<network name>.nmconnection` (not netplan; see [Tuning](#tuning)).
+Since 2026-12-11 the ESP32 watches the charger's LEDs, which can't otherwise be seen.
 
-## Operating system
+- **What's in the box:** a waterproof box outdoors holds the CTEK MXS 5.0, the ESP32 and a 4-way
+  power strip that powers both (see [the photo](#the-box)). The charger's leads go to the car.
+- **Power:** the ESP32 runs from a Raspberry Pi 27 W USB-C adapter. That's suitable: 5.1 V at up
+  to 5 A against the ESP32 and camera's well under 1 A, well regulated, isolated and mains
+  filtered. Check its rated operating temperature against winter lows outdoors.
+- **Address:** the ESP32 still gets 192.168.1.229 from the router (`ctek-esp32`).
+- **The picture:** the panel sits low and left of centre.
+  - **Under auto exposure:** the dark box brightens, and each lit LED is a saturated white dot
+    with a coloured halo.
+  - **Since 20:46 on 12 Dec:** a fixed exposure of 128 lines, chosen by brightness tuning, shows
+    little but the lit LEDs, unsaturated (see [What the camera sees](#what-the-camera-sees)).
 
-Raspberry Pi OS 13 "Trixie", 32-bit (Raspbian), kernel 6.18 `rpi-v6`. The Pi boots to a
-**text console without the desktop** to save CPU and memory (see [Tuning](#tuning)).
+### The MXS 5.0's lights
 
-## SD card
+| Lights | Meaning |
+|---|---|
+| Step 1–8, one row (1–6 orange, 7–8 green) | 1 Desulphation, 2 Soft start, 3 Bulk, 4 Absorption, 5 Analyse, 6 Recond, 7 Float, 8 Pulse. So far each has stayed lit once reached, so the step is the highest lit light |
+| Motorcycle, car, AGM, RECOND, a row below | The charging program. Seen so far: car and AGM lit together, the AGM program |
+| Green, left of the mode row | Power |
+| Red, left of the step row | Error |
 
-- **Current card:** SanDisk 32 GB (`SL32G`, made 05/2016, before the A1 rating existed).
-- **The B+'s card reader is the speed limit.** It runs the card at 50 MHz "high-speed", 4-bit,
-  so about **25 MB/s maximum** for any card. Small 4 KB reads measured ~2 MB/s (~500 reads/s).
-- **Space used (2026-12-09):** about **3.9 GB** (3.8 GB system, 98 MB boot), most of it
-  programs in `/usr`. It grows very little: logs are capped at 64 MB, there's no swap file, no
-  video is stored, and the planned LED reader's data would be under 1 MB a year.
-- **Reclaimable if ever needed:** `sudo apt clean` (~126 MB), the unused `rpi-v7` and `rpi-v8`
-  kernels, and the desktop packages (~1 GB+).
+Seen on 2026-12-11: before the charger was connected to the car, only the power light was lit.
+Once it was charging, the car and AGM lights came on, and the step lights went from 3 (Bulk) to
+4 (Absorption) during the evening.
 
-### Recommended replacement card
+Overnight to 12 Dec, logged every minute:
+- **Absorption:** step 4 until about 00:45, roughly 3 h 55 min after it started at ~20:50.
+- **Analyse:** step 5 for about 3 minutes.
+- **Float:** step 7 from 00:48, steady since.
+- **Recond:** step 6 was never seen on its own. It lit together with step 7, since the Recond
+  program isn't selected.
 
-| Card | Part number | Verdict |
+**Step 7 is dimmer on camera.** It's a yellow-green LED and its centre doesn't saturate: its
+brightest pixels read 247–251, while the orange steps read 251–255 (419 readings in Float).
+Moving the reading circle doesn't help: across the whole light, pixels read 238–249.
+
+**How long each step can last,** from the MXS 5.0 manual (model 1075, 2012), "Charging
+programs and options combinations":
+
+| Step | Time limit | Ends when |
 |---|---|---|
-| **Kingston Industrial microSD 8 GB** | `SDCIT2/8GB` (`SDCIT2/8GBSP` without adapter) | **First choice.** A1, U3, V30; pSLC flash, ~1,920 TB written endurance; −40 to 85 °C; 3-year warranty |
-| Transcend Industrial 8 GB (USD410M) | `TS8GUSD410M` | Alternative. A1, industrial MLC, but only U1 (lower rated speeds) |
-| SanDisk Industrial 8 GB | (various) | Avoid: not A1-rated |
+| 1 Desulphation, 2 Soft start | max 8 h (together) | 2: the battery accepts charge |
+| 3 Bulk | max 20 h | the battery reaches ~80% at 5 A |
+| 4 Absorption | max 8 h | the current has declined at 14.4 V (14.7 V AGM) |
+| 5 Analyse | 3 minutes | always 3 minutes; error if the voltage drops to 12 V |
+| 6 Recond | 2 h or 6 h | only with the Recond option |
+| 7 Float | 10 days | the cycle restarts if the voltage drops |
+| 8 Pulse | none | the cycle restarts if the voltage drops |
 
-- **Size:** 8 GB fits with ~3 GB to spare. 16 GB leaves room for a future OS upgrade.
-- **Expect a modest gain, not a dramatic one.** Booting and loading programs is mostly small
-  random reads, which A1 guarantees a minimum rate for. Sequential ratings (80–100 MB/s) are
-  wasted behind the 25 MB/s reader.
-- **A good 32 GB A1/A2 card** (Raspberry Pi's own, or Samsung PRO Endurance) performs about the
-  same on this Pi, is often cheaper, and needs no shrinking. The Kingston's advantages are
-  endurance and its industrial-grade build, which suit an always-on device.
+- **Empty to 80%:** the manual's estimates are 4 h for 20 Ah, 12 h for 60 Ah and 26 h for
+  110 Ah.
+- **Its safety note:** no step 7 within 50 hours means a fault.
+- **Seen here:** on 11–12 Dec, Absorption took 3 h 55 min (20:50–00:45) and Analyse ~3 min.
 
-### Moving to a smaller card
+### WiFi in the box
 
-The system partition was expanded to fill the 32 GB card, so a byte-for-byte image won't fit a
-smaller one. Options:
+- **The problem:** before the charger started charging the car (the lid may also have been open
+  then), the link was as good as indoors: 0% loss, ~20 ms. Once it was charging hard, with the
+  lid closed, it fell to **40–84% ping loss** with replies taking 90–1,100 ms. The stream then
+  can't keep a connection, and frames that do arrive are often cut short; the bottom of the
+  picture is missing. It recovered as the charging current tapered (see the overnight log
+  below).
+- **Signal isn't the cause:** the router reports the ESP32 at **−64 dBm**, which should be
+  nearly loss-free. The router hears the ESP32 fine, but the ESP32 can't reliably hear the
+  router, a few centimetres from the charger. So the cause is noise from the charger at the
+  ESP32's end, while it's charging.
+- **Fixes, most effective first:**
+  1. An ESP32-S3 board with an antenna connector (a WROOM-1U module), with the antenna on the
+     far wall of the box or outside it through a waterproof gland.
+  2. Clip-on ferrites on the charger's battery and mains leads, where they leave the charger.
+  3. A ferrite on the ESP32's USB-C cable, next to the board (2–3 turns), and an EMI/RFI
+     filtered power strip.
+  4. The ESP32 as far from the charger as the box allows, the antenna end of its module (the
+     bare board beyond the metal can) facing the house.
+  5. A mesh node nearer the box, for more signal over the noise.
+- **For the LED reader:** a reading from the PC is one ~5–30 KB snapshot, which still gets
+  through between drops. The firmware that reads the LEDs on the ESP32 needs only a few hundred
+  bytes per change, and `/status` reports the WiFi signal the ESP32 sees.
 
-1. **Clone on the Pi**, with the new card in a USB card reader, using a tool that copies files
-   rather than the raw card.
-2. **Shrink the image on a Linux machine** (e.g. PiShrink), then write it to the new card.
-3. **Fresh install** with Raspberry Pi Imager, then reapply the setup described in this README.
+**Overnight, 11–12 Dec.** The PC pinged the ESP32 about every 3 s from 20:47 to 08:49, and
+fetched a snapshot every 10 minutes. The charging step comes from the LED log.
 
-## Access
+| Time | Charging | Pings | Loss | Median reply |
+|---|---|---|---|---|
+| 20:47–21:12 | Bulk, then Absorption from ~20:50 | 900 | 64% | 404 ms |
+| 21:13–22:25 | Absorption, early | 1,139 | 45% (25–67% per 10 min) | 140–590 ms |
+| 22:25–22:45 | Absorption, tapering | 341 | 8% (13%, then 2%) | 90–150 ms |
+| 22:47–00:44 | Absorption, late | 1,989 | 0.4% | 60–110 ms |
+| 00:45–08:49 | Analyse (3 min), then Float | 8,786 | 0.8% | 63–110 ms, ~200 ms 08:09–08:29 |
 
-| Account | Purpose | Login |
-|---|---|---|
-| `ctek-controller` | Owner account | Password (set in Raspberry Pi Imager) |
-| `claude` | Admin account used by Claude Code | SSH key only: no password, passwordless `sudo`, member of `video` |
-| `camstream` | System account the stream service runs as | No login; member of `video` |
+- **Loss follows the charging current, not the step.**
+  - **When it recovered:** within 20 minutes, from about 45% to under 1%, at 22:25–22:45.
+    That was two hours before Float, as Absorption's current tapered off.
+  - **What it means:** the charger being on doesn't hurt the link, but charging hard does.
+  - **Not measured:** the current itself. The taper is how Absorption works, not a
+    measurement.
+- **Float was clean:** 0.8% loss over 8 hours, with two exceptions.
+  - **An outage at 03:00:35–03:02:06:** 20 pings lost in a row. The LED reader's only slow
+    reading after 22:23 was at the same time. Its timing suggests something scheduled, perhaps
+    the router, but the cause is unknown.
+  - **Slower replies at 08:09–08:29:** the median doubled to about 200 ms. The cause is also
+    unknown.
+- **Replies stay slower than before charging:** 60–110 ms median, against ~20 ms with the lid
+  open before charging. The slowest reply in each 10 minutes is 0.6–2 s even with no loss. The
+  closed lid and the charger haven't been separated as causes.
+- **Snapshots:** 69 of 70 arrived; the one at 21:34 failed. Four were cut short, all before
+  22:00. From 22:04 every one was whole, 6.4–6.6 KB (slightly larger once steps 5–7 lit).
+- **What it means:**
+  - **When the problem happens:** in the first hours of a charge, until about 22:30 here. A
+    flatter battery would make that longer.
+  - **Riding it out:** the ESP32's own LED reading and microSD log can record through that
+    time.
+  - **Judging the ferrites:** compare loss over the first two hours of a similar charge with
+    them fitted. Float can't show a difference.
 
-The `claude` key pair lives on the Windows PC at `~\.ssh\ctek-pi_claude` (ed25519, no passphrase).
+**Changed on 12 Dec**, before the ESP32 went back in the box at ~17:00:
+- **Ferrites:** a 13 mm one on the ESP32's USB-C cable (17 AWG, ~4.5–5 mm), with 3 turns near
+  the board, and others on the charger's leads.
+- **The ESP32:** moved as far from the charger as the box allows.
+- **The box:** turned so that the ESP32's antenna is nearer the access point it uses.
+- **The firmware:** the new version, which encodes JPEGs only when a picture is wanted.
 
-```powershell
-ssh -i ~\.ssh\ctek-pi_claude claude@ctek-pi
-```
+**The 4 hours after, 17:21–21:21 on 12 Dec** (logs in `logs/ferrite-2026-12-12/`, which git
+ignores):
+- **Totals:** 40 of 4,382 pings lost (0.9%). The median of the 10-minute medians was 34 ms
+  (27–55 ms). All 24 snapshots arrived.
+- **Our own doing:** 5 of the losses were restarts, after updates (17:25, 20:45) and calibration
+  (17:28).
+- **Unexplained:** 11 lost at 18:44–18:47, mid-Absorption, and about 25 scattered over
+  19:43–20:18, from Absorption through Analyse to Float. That spell overlaps the first
+  calibration in Float and the flickering reading it caused.
+- **The first 50 minutes, Bulk then Absorption from 17:32:47:** 2 of 945 pings lost (0.2%),
+  with medians of 29–34 ms. On 11 Dec the same stages lost 43–67%, with medians of 300–590 ms.
+- **Signal:** the ESP32 hears the access point at −69 dBm (−43 dBm on the desk).
 
-To remove the `claude` account:
-
-```bash
-sudo deluser --remove-home claude && sudo rm /etc/sudoers.d/010_claude-nopasswd
-```
-
-## Camera setup
-
-In `/boot/firmware/config.txt` (the original is saved as `config.txt.bak-before-camera`):
-
-```ini
-camera_auto_detect=0      # was 1
-[all]
-dtoverlay=ov5647          # load the v1.3 camera driver explicitly
-```
-
-Check the camera is detected:
-
-```bash
-rpicam-hello --list-cameras     # should list: 0 : ov5647 [2592x1944 ...]
-```
-
-### Why the stream reads the sensor at 1296×972
-
-The OV5647's native **640×480 mode is broken on this Pi**: frames arrive with magenta and green
-banding, the bottom ~40% is missing, and capture then stalls. The 1296×972 and 2592×1944 modes
-are clean. The stream therefore reads out the 1296×972 binned mode and lets the ISP scale it to
-640×480 (`STREAM_SENSOR_MODE=1296x972`). Don't change this to 640x480.
-
-### PipeWire must not touch the camera
-
-WirePlumber (part of the PipeWire audio/video service) has a libcamera monitor that opens the
-camera devices. That interrupted captures, which then stalled. It is disabled for all users by
-`/etc/wireplumber/wireplumber.conf.d/50-disable-libcamera.conf`:
-
-```
-wireplumber.profiles = {
-  main = {
-    monitor.libcamera = disabled
-  }
-}
-```
-
-PipeWire and WirePlumber are also masked for the `claude` user (`systemctl --user mask ...`), so
-SSH logins don't start them.
-
-## The stream service
-
-The service runs `python3 /usr/local/bin/pi-camera-stream.py` as `camstream`. The script uses
-Picamera2 with a YUV420 main stream and `MJPEGEncoder`, which uses the Pi's hardware JPEG
-encoder.
-
-Settings are environment variables in the service file:
-
-| Variable | Default | Notes |
-|---|---|---|
-| `STREAM_WIDTH` / `STREAM_HEIGHT` | 640 / 480 | Output size |
-| `STREAM_FPS` | 10 | The B+ manages ~9–10 fps; 15 gives no real gain |
-| `STREAM_PORT` | 8000 | |
-| `STREAM_SENSOR_MODE` | 1296x972 | See above; avoid 640x480 |
-
-Useful commands on the Pi:
-
-```bash
-systemctl status pi-camera-stream
-sudo journalctl -u pi-camera-stream -b          # this boot's log
-sudo journalctl -u pi-camera-stream -b -1       # previous boot's log
-```
-
-### Updating the stream from this PC
-
-```powershell
-scp -i ~\.ssh\ctek-pi_claude pi-camera-stream.py pi-camera-stream.service claude@ctek-pi:/tmp/
-```
-
-```powershell
-ssh -i ~\.ssh\ctek-pi_claude claude@ctek-pi "sudo systemctl stop pi-camera-stream && sudo install -m 755 /tmp/pi-camera-stream.py /usr/local/bin/ && sudo install -m 644 /tmp/pi-camera-stream.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl start pi-camera-stream"
-```
-
-The stream is stopped **before** `daemon-reload`, so systemd's reload doesn't overrun the
-watchdog. See [Known issues](#known-issues).
-
-## Tuning
-
-Changes made to cut boot time and free memory and CPU:
-
-| Change | How | Undo |
-|---|---|---|
-| Boot to console, no desktop | `raspi-config nonint do_boot_behaviour B2` | `sudo raspi-config nonint do_boot_behaviour B4` (desktop with auto-login, as originally set up) |
-| No console auto-login | Removed `/etc/systemd/system/getty@tty1.service.d/autologin.conf` | Restored by the `B4` command above |
-| cloud-init off (only needed for Imager's first-boot setup) | `/etc/cloud/cloud-init.disabled` | `sudo rm /etc/cloud/cloud-init.disabled` |
-| Desktop display tests off | `systemctl disable rp1-test glamor-test` | `sudo systemctl enable rp1-test glamor-test` |
-| NFS services off (port 111 closed) | `systemctl disable --now rpcbind.socket rpcbind.service nfs-blkmap.service nfs-client.target` | `sudo systemctl enable --now rpcbind.socket nfs-client.target` |
-| Persistent logs | `/etc/systemd/journald.conf.d/90-persistent-storage.conf`: `Storage=persistent`, `SystemMaxUse=64M`, `SyncIntervalSec=30s` | Delete the file, then `sudo systemctl restart systemd-journald` |
-| Swap: plain zram, `rpi-swap` replaced | `rpi-swap-generator` masked (`/etc/systemd/system-generators/rpi-swap-generator -> /dev/null`). Static config in `/etc/systemd/zram-generator.conf.d/20-rpi-swap-zram0-ctrl.conf`: zram0, size = RAM (426 MB), zstd, priority 100, no backing file. `/var/swap` deleted. | Delete both files and reboot. `rpi-swap` recreates `/var/swap`. |
-| WiFi as a native NetworkManager keyfile, not netplan | `tools/nm-netplan-to-keyfile.sh`: `/etc/NetworkManager/system-connections/<network name>.nmconnection`. `/etc/netplan/` is empty; the original is in `/root/netplan-backup/`. | Copy the backup into `/etc/netplan/`, delete the keyfile, then `sudo systemctl restart NetworkManager` (stream stopped first) |
-
-**Why the swap and WiFi changes help.** Each `systemctl daemon-reload` re-runs about 20
-systemd generators. On this B+ just starting a program takes ~1 s, and `rpi-swap-generator`
-took **14 s**, because it starts Python. `rpi-swap` also re-sized and re-initialised the
-`/var/swap` writeback file at every boot (`rpi-resize-swap-file`, ~48 s), using Python and Perl,
-yet nothing was ever written back to it. Separately, Raspberry Pi OS's NetworkManager (built with
-netplan support) runs a netplan "split/dedup" pass at every start while any netplan-generated
-connection exists. Each pass is `netplan generate` plus a `daemon-reload`, three of them, which
-added ~2 minutes to boot. With no netplan connections it does just one.
-
-Effect, measured on 2026-12-09:
-
-| | Original (desktop, auto-login, cloud-init) | After service trimming | After swap + WiFi changes |
-|---|---|---|---|
-| Boot (`systemd-analyze`) | 6 min 28 s | 5 min 9 s | **2 min 44 s** |
-| `NetworkManager.service` at boot | 2 min 20 s | 2 min 46 s | **1 min 2 s** |
-| systemd reloads at boot | 3 × 30–45 s | 3 × 30–45 s | **1 × 22 s** |
-| Camera ready after its service starts | ~4 min | ~15 s | ~20 s |
-| Stream available after power-on | ~6½–10 min | ~5 min | **~3 min** |
-| Free memory (`available`) | 186 MB | 278 MB | 281 MB |
-| Idle CPU with the stream running | ~23% | ~46% | ~46% |
-
-The biggest remaining boot items are `NetworkManager.service` (~1 min, of which ~22 s is its
-one remaining netplan reload) and the SD card itself (~35 s).
-
-The 40 package updates installed on 2026-12-09 were security and bug fixes (OpenSSL, glibc,
-D-Bus, wpa_supplicant, ffmpeg and WiFi firmware for other chips). None were kernel, boot firmware
-or camera updates. The first two attempts were cut short by watchdog resets (see
-[Known issues](#known-issues)). With the stream stopped, they completed cleanly.
-
-## Known issues
-
-- **The watchdog resets the Pi if `systemctl daemon-reload` runs while it's busy.**
-  - **The watchdog:** Raspberry Pi OS enables the hardware watchdog with `RuntimeWatchdogSec=1m`
-    (`/usr/lib/systemd/system.conf.d/40-rpi-enable-watchdog.conf`).
-  - **Reloads are slow:** on this B+, every `daemon-reload` takes **~10–20 s** because systemd
-    re-runs about 17 generators. That's down from ~25–45 s before `rpi-swap-generator` was masked
-    (see [Tuning](#tuning)).
-  - **Load pushes it past the limit:** with the camera stream also using the CPU, a reload can
-    pass 60 s, and the watchdog hard-resets the Pi. Note that `systemctl enable`/`disable`,
-    `raspi-config` and many package installers reload too.
-  - **Every unexplained reboot so far was this.** Logs persist, so after an unexpected reboot
-    check `sudo journalctl -b -1 -e`. If the log ends at `Reloading...`, it was the watchdog.
-  - **Rule:** stop the stream first (`sudo systemctl stop pi-camera-stream`) before running `apt`
-    upgrades, enabling or disabling services, or using `raspi-config`. Start it again afterwards,
-    or reboot.
-  - **Possible permanent fix (not applied):** raise the limit, e.g. a
-    `/etc/systemd/system.conf.d/50-watchdog.conf` with `[Manager]` and `RuntimeWatchdogSec=3min`.
-- **Slow start-up.** Allow ~3 minutes after power-on for the stream to appear.
-- **WiFi roaming.** The adapter regularly switches between mesh access points. This is harmless,
-  but it can drop SSH sessions. Run long jobs on the Pi with `systemd-run` or `nohup`.
-- **CPU-bound.** The stream process uses ~40–50% of the single core with no viewers. A Pi Zero 2 W
-  or any Pi 4/5 would manage 1080p30 from this camera. A Pi 5 needs a 15-pin to 22-pin
-  "standard to mini" camera cable.
+**What it shows:**
+- **The link is better:** replies are 2–3 times faster than even 11 Dec's quietest hours
+  (Float overnight, medians of 92 ms).
+- **Loss can't be credited yet:**
+  - **Four changes at once:** the ferrites, the distance from the charger, the box's turn and the
+    firmware.
+  - **Probably a lower current:** the battery had been full in Float that morning, and loss
+    follows the charging current.
+  - **Quiet-time loss is about the same:** 0.4–1%, as on 11 Dec.
+- **Still to do:** log the first ~2 hours of a charge from a flatter battery, e.g. after the car
+  has been used, with `logs/overnight/esp32-overnight.sh <hours> <folder>`.
 
 ## ESP32-S3 camera (`ctek-esp32`)
 
 A Freenove ESP32-S3-WROOM board running `esp32-camera-stream/`. It started as a second camera
-for comparison with the Pi (the same stream URLs, size and frame rate). It now watches the
+for comparison with the Pi, with the same stream URLs, size and frame rate (see
+[docs/raspberry-pi.md](docs/raspberry-pi.md#comparing-the-two-cameras)). It now watches the
 CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-esp32--ctek-mxs-50)).
 
 | URL | What it gives you |
@@ -273,8 +287,9 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
 | http://ctek-esp32:8000/snapshot.jpg | A fresh single frame as a JPEG |
 
-The charger page and the JSON endpoints came with the firmware written on 2026-12-11, installed
-on 2026-12-12 (by USB, then twice over WiFi).
+The charger page and the JSON endpoints came with the firmware written on 2026-12-11. It was
+installed by USB on 2026-12-12, and every update since has gone over WiFi, the last at 22:13
+that evening.
 
 `ctek-esp32.lan` (the router's DNS, from the DHCP hostname) and `ctek-esp32.local` (mDNS) also work.
 
@@ -302,7 +317,7 @@ on 2026-12-12 (by USB, then twice over WiFi).
   "USB-Enhanced-SERIAL CH343 (COM3)". Flashing and the serial log both go through it.
 - **Network:** MAC `28:84:85:25:42:98`. It gets its address by DHCP (first seen at
   `192.168.1.229`) and joined a mesh access point (channel 1) at about
-  −40 dBm.
+  −40 dBm on the desk. In the box it hears its access point at about −69 dBm.
 
 ### How the firmware works
 
@@ -370,7 +385,7 @@ Settings are constants at the top of `esp32-camera-stream.ino`:
 | `FRAME_SIZE` | `FRAMESIZE_VGA` (640×480) | Same as the Pi |
 | `ENCODER_QUALITY` | 50 | ESP32 encoder, 1–100, higher is better. 50 gives ~22 KB frames, close to the Pi's ~20 KB; 70 gives ~28 KB |
 | `SENSOR_JPEG_QUALITY` | 10 | Only for sensors with their own encoder: 0–63, lower is better |
-| `GC0308_GREEN_GAIN` | 0x90 | GC0308 green pre-gain (0x80 = ×1); 0x90 removes this module's magenta tint (see [Results](#results)) |
+| `GC0308_GREEN_GAIN` | 0x90 | GC0308 green pre-gain (0x80 = ×1); 0x90 removes this module's magenta tint (see [the comparison](docs/raspberry-pi.md#results)) |
 | `MAX_CONNECTIONS` | 8 | Open HTTP connections, streams and event feeds included |
 | `JPEG_ON_DEMAND_MS` | 3000 | How long a snapshot request keeps JPEG encoding on |
 | `HISTORY_SIZE` | 100 | Changes kept for `/history` |
@@ -462,119 +477,90 @@ the ESP32 can send to one connection,** about 150–190 KB/s:
 Ways round it: smaller frames (a lower `ENCODER_QUALITY`; ~16 KB frames would give 10 fps), a
 closer access point, or building with ESP-IDF directly, where the TCP buffers can be enlarged.
 
-## The charger box (ESP32 + CTEK MXS 5.0)
+## Reading the lights
 
-Since 2026-12-11 the ESP32 watches the charger's LEDs, which can't otherwise be seen.
+The ESP32 reads the LEDs itself, from every frame. Discovery finds where they are in the
+picture after the camera moves. The PC's reader came first: it reads the ESP32's snapshots,
+and is now kept for checking pictures and testing discovery.
 
-- **What's in the box:** a waterproof box outdoors holds the CTEK MXS 5.0, the ESP32 and a 4-way
-  power strip that powers both. The charger's leads go to the car.
-- **Power:** the ESP32 runs from a Raspberry Pi 27 W USB-C adapter. That's suitable: 5.1 V at up
-  to 5 A against the ESP32 and camera's well under 1 A, well regulated, isolated and mains
-  filtered. Check its rated operating temperature against winter lows outdoors.
-- **Address:** the ESP32 still gets 192.168.1.229 from the router (`ctek-esp32`).
-- **The picture:** in the dark box, auto exposure shows each lit LED as a saturated white dot with
-  a coloured halo. The panel sits low and left of centre.
+### Reading the lights on the ESP32
 
-### The MXS 5.0's lights
+The firmware written on 2026-12-11 reads the LEDs on the ESP32 from every raw frame, about 10
+times a second. Each LED is judged over the last 4 seconds (40 samples):
+- **On** if lit in at least 90% of samples.
+- **Off** if lit in at most 10%.
+- **Blinking** if in between and it changed at least twice.
 
-| Lights | Meaning |
-|---|---|
-| Step 1–8, one row (1–6 orange, 7–8 green) | 1 Desulphation, 2 Soft start, 3 Bulk, 4 Absorption, 5 Analyse, 6 Recond, 7 Float, 8 Pulse. So far each has stayed lit once reached, so the step is the highest lit light |
-| Motorcycle, car, AGM, RECOND, a row below | The charging program. Seen so far: car and AGM lit together, the AGM program |
-| Green, left of the mode row | Power |
-| Red, left of the step row | Error |
+So a change takes up to ~4 s to show, and a single bad frame never does. The step is the
+highest step light that isn't off.
 
-Seen on 2026-12-11: before the charger was connected to the car, only the power light was lit.
-Once it was charging, the car and AGM lights came on, and the step lights went from 3 (Bulk) to
-4 (Absorption) during the evening.
+- **Data:** `/status`, `/events` (live) and `/history`, from a few hundred bytes per change.
+  Over this link that's far more reliable than pictures.
+- **On the microSD card:** every change (`/log`), with a picture of it (`/snaps`), and status
+  every 10 minutes (`/statuslog`). The ESP32 keeps recording through WiFi dropouts.
+- **Pictures on demand:** `/snapshot.jpg`. JPEG encoding, ~85% of a core, runs only when a
+  picture is wanted.
+- **The charger page** at http://ctek-esp32:8000/:
+  - **Overlay:** a fresh picture with a circle on each LED: filled and coloured when lit,
+    dashed grey when off, pulsing when blinking.
+  - **Reading:** the step, program, power and error above it.
+  - **Updates:** the reading updates live from `/events`, and the picture every minute or on
+    request.
+  - **Find the LEDs:** a button that runs discovery and saves it.
+- **The charges page** at http://ctek-esp32:8000/charges: every charge in the card's log, newest
+  first, with a coloured timeline and a table of stages. Below that is each stage's typical
+  length. The browser does the work, from the whole of `/log`.
+  - **A charge:** a run of readings with a step lit and the power light on. It ends when
+    neither holds, or when the step drops, which starts a new charge. Readings of a bench, with
+    the power light off, don't count.
+  - **Exact or not:** a start is exact only if the change itself was seen.
+    - **"by":** marks a stage already under way when first seen. Its length is a minimum (≥).
+    - **"≤":** marks a change first seen after a restart, which could have happened earlier.
+  - **Ignored:** a step lit for under 15 s just before the next one isn't a stage. Steps light
+    cumulatively, so step 6 can light a moment before step 7.
+  - **Typical length:** the median of stages seen to begin and end, and ended by the next stage,
+    not by unplugging. With an even count, it's the average of the two middle values.
+  - **Tested** against the card's real log and made-up logs covering restarts, unplugging, a
+    step drop and bench readings. The splitting code sits between `//<charges-js>` markers in
+    the firmware, so it can be tested with Node.
+- **`/charges.json`:** the same splitting, done on the ESP32 (`ctek_charges.cpp`), for the CYD
+  display, which has too little memory to read the whole log.
+  - **What it gives:**
+    - `lengths`: for each step, the newest 10 lengths that count as "typical", each as
+      `[start time, seconds, program]`.
+    - `current`: the charge still going, with each stage's start and whether it's exact.
+    - `lines` and `charges`.
+  - **On 2026-12-12:** 520 bytes in 0.35 s for 572 lines, against 115 KB for `/log`.
+  - **Tested:** `node tools/test-charges.js --cpp [log]` builds `ctek_charges.cpp` on this PC
+    with MSVC (via `tools/charges-host-test.cpp`), and checks it agrees with the page's code.
+    - **The cases:** the made-up logs, a real log, and a summer-time log (+01:00) of 12
+      charges, which also checks the limit of 10.
+    - **Live:** `/charges.json` also agreed with the page's code on the live log.
+- **PC tools:**
+  - **`tools/ctek-events.ps1 -Log logs/ctek-events.log`:** follows `/events` and logs each
+    change, catching up from `/history` after a dropout.
+    - **Silent connections:** 45 s with nothing, not even the 15 s keep-alive, counts as a
+      dropout, since a WiFi drop can leave the connection open but dead. Tested on 12 Dec
+      against a fake feed that went silent: it gave up after exactly 45 s.
+    - **Not yet tested:** catching up from `/history` after a real dropout.
+  - **`tools/esp32-ota.ps1`:** builds the firmware and installs it over WiFi.
 
-Overnight to 12 Dec, logged every minute:
-- **Absorption:** step 4 until about 00:45, roughly 3 h 55 min after it started at ~20:50.
-- **Analyse:** step 5 for about 3 minutes.
-- **Float:** step 7 from 00:48, steady since.
-- **Recond:** step 6 was never seen on its own. It lit together with step 7, since the Recond
-  program isn't selected.
+**Installing it** (once, by USB; after that `tools/esp32-ota.ps1` installs updates over WiFi):
 
-**Step 7 is dimmer on camera.** It's a yellow-green LED and its centre doesn't saturate: its
-brightest pixels read 247–251, while the orange steps read 251–255 (419 readings in Float).
-Moving the reading circle doesn't help: across the whole light, pixels read 238–249.
-
-**How long each step can last,** from the MXS 5.0 manual (model 1075, 2012), "Charging
-programs and options combinations":
-
-| Step | Time limit | Ends when |
-|---|---|---|
-| 1 Desulphation, 2 Soft start | max 8 h (together) | 2: the battery accepts charge |
-| 3 Bulk | max 20 h | the battery reaches ~80% at 5 A |
-| 4 Absorption | max 8 h | the current has declined at 14.4 V (14.7 V AGM) |
-| 5 Analyse | 3 minutes | always 3 minutes; error if the voltage drops to 12 V |
-| 6 Recond | 2 h or 6 h | only with the Recond option |
-| 7 Float | 10 days | the cycle restarts if the voltage drops |
-| 8 Pulse | none | the cycle restarts if the voltage drops |
-
-- **Empty to 80%:** the manual's estimates are 4 h for 20 Ah, 12 h for 60 Ah and 26 h for
-  110 Ah.
-- **Its safety note:** no step 7 within 50 hours means a fault.
-- **Seen here:** on 11–12 Dec, Absorption took 3 h 55 min (20:50–00:45) and Analyse ~3 min.
-
-### Reading the lights: `tools/ctek-leds.ps1`
-
-```powershell
-pwsh tools/ctek-leds.ps1                                   # one reading from the ESP32
-pwsh tools/ctek-leds.ps1 -Watch -Every 60 -Log ctek.log    # print each change, log every reading
-pwsh tools/ctek-leds.ps1 -Frames 4                         # 4 snapshots; on in some = blinking
-pwsh tools/ctek-leds.ps1 -Image snap.jpg -Annotate leds.png  # check the layout on a picture
-pwsh tools/ctek-leds.ps1 -Image snap.jpg -Find             # list bright spots, to recalibrate
-```
-
-Output is one line, e.g. `step 4/8 Absorption  mode car+agm  power on  error off`. `-Json`
-gives every light's state and peak brightness.
-
-- **How it works:**
-  1. It fetches a snapshot, retrying up to 6 times, and rejects frames that arrive short.
-  2. It decodes the picture with .NET, so nothing needs installing.
-  3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
-     within 3 pixels. A light counts as lit if that peak is at least `minPeak`, and at least 80
-     above the picture's median.
-- **Now 174, and 168 for steps 7 and 8, copied from the ESP32** at 21:59 on 12 Dec, along with
-  its positions. The layout's `minPeakDim` holds the steps 7–8 threshold, from the ESP32's
-  `dim_threshold`. The PC's own `-Discover` drops it when saving.
-  - **Why copied:** brightness tuning set the ESP32 to a fixed exposure of 128 lines, so
-    snapshots no longer saturate the LEDs. At that exposure, step 7 reads 192–241 and the
-    brightest unlit light up to 138.
-  - **Don't use `-Discover -SaveLayout` at a fixed exposure:** discovery expects auto exposure.
-    On such a snapshot it picked 215, only 5 below step 7.
-- **From 17:29 to 20:46 on 12 Dec, 236:** set by `-Discover -SaveLayout` in Bulk, under auto
-  exposure, after the camera moved.
-- **Before that, 238:** it sat midway between the extremes seen overnight on 11–12 Dec, with
-  the camera's old position.
-  - **Lit lights:** the others saturate, the green power light included, reading 250–255.
-    Step 7 (green) reads only 247–251.
-  - **Unlit lights:** they pick up glow from their neighbours, 12 pixels away, and the glow
-    varies. The motorcycle light, next to the lit car light, read 198–228 and crept up through
-    the night. RECOND read 138–183, and an unlit step next to a lit orange one up to 163.
-    Step 8, next to the dimmer step 7, read only 30–45. Lights with no lit neighbour read
-    12–33.
-  - **History:** the threshold was 235 until 12 Dec. Raising it towards 245, as once planned,
-    would miss step 7.
-  - **Little room:** if an unlit light ever reads lit, or step 7 reads off, the camera's
-    exposure needs changing rather than the threshold.
-- **Tested:**
-  - **First tests:** three saved pictures (before charging, step 3 and step 4) and the live
-    camera (3 snapshots, step 4, car + AGM, power on). All read correctly. Over the poor link,
-    the live reading took 153 s for its 3 snapshots.
-  - **Overnight, 11–12 Dec:** 599 readings in watch mode, with none failed and every step change
-    seen.
-  - **With the 12 Dec layout:** all 57 readable overnight snapshots read correctly (steps 4, 5
-    and 7).
-- **Positions:**
-  - **Measured on lit lights:** power, steps 1–4, car and AGM. Steps 5–7 were measured on
-    eight Float snapshots on 12 Dec and moved 1–2 pixels from their first estimates.
-  - **Measured from faint glow:** motorcycle and RECOND.
-  - **Still estimated:** step 8 is extrapolated along the row, and error from the panel's layout.
-    Check them with `-Annotate` when they first light, and edit the JSON file if they're off.
-  - **After the camera moves** in the box: run `-Discover -SaveLayout` on a snapshot taken while
-    the charger is charging (see below).
+1. Take the ESP32 out of the box and connect it to the PC (COM3).
+2. Build and flash it as in [Building and flashing](#building-and-flashing). The layout starts
+   as the built-in positions from before the move. The serial log should show
+   `microSD: ... MB card` at start-up.
+3. Put the ESP32 back, fit the ferrites, and close the box.
+4. With the charger charging, ideally in Float (step 7 lit, see above), open
+   http://ctek-esp32:8000/, press **Find the LEDs**, and check that the circles sit on the lit
+   LEDs. It takes ~5–10 s: it finds the positions, then tunes the brightness. From the PC
+   instead: `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`.
+5. For the PC-side reader too, copy the ESP32's `/layout` into `tools/ctek-mxs5-layout.json`:
+   the positions, `threshold` as `minPeak` and `dim_threshold` as `minPeakDim`. Only if the
+   ESP32 stayed on auto exposure (no brightness tuning) does
+   `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout -Annotate leds.png` suit instead (see
+   [Reading the lights: `tools/ctek-leds.ps1`](#reading-the-lights-toolsctek-ledsps1)).
 
 ### Finding the lights after the camera moves
 
@@ -701,9 +687,9 @@ charger): the camera had moved, so the built-in positions missed every LED.
     spots. One overnight fit improved, and the 3-LED bench shots went from "only 2 matched" to
     "ambiguous", correctly.
 
-**Firmware status:** the firmware's version is a straight port of the PC version. It compiles,
-but hasn't yet been run on the ESP32 (see the install steps below). Nor have brightness tuning,
-the microSD logging or updates over WiFi, which need the camera and card.
+**On the ESP32 since 12 Dec:** the firmware's version is a straight port of the PC version, and
+runs in the box. It found the LEDs in Bulk from 6 lit LEDs (299 ms), and in Float from 10, with
+steps 1–7 in one row of lit neighbours (967 ms, plus ~13–16 s of brightness tuning).
 
 **What it needs:** the charger charging, so that power, the car and AGM lights, and at least
 one step are lit. With only the power light lit (before charging), it refuses: one light can't
@@ -712,152 +698,76 @@ place the panel.
 **Best run in Float (step 7 lit):** brightness tuning runs only then. Earlier in the charge,
 discovery still works, but stays on auto exposure with its threshold of 240 or less.
 
-### Reading the lights on the ESP32
+### Reading the lights: `tools/ctek-leds.ps1`
 
-The firmware written on 2026-12-11 reads the LEDs on the ESP32 from every raw frame, about 10
-times a second. Each LED is judged over the last 4 seconds (40 samples):
-- **On** if lit in at least 90% of samples.
-- **Off** if lit in at most 10%.
-- **Blinking** if in between and it changed at least twice.
+```powershell
+pwsh tools/ctek-leds.ps1                                   # one reading from the ESP32
+pwsh tools/ctek-leds.ps1 -Watch -Every 60 -Log ctek.log    # print each change, log every reading
+pwsh tools/ctek-leds.ps1 -Frames 4                         # 4 snapshots; on in some = blinking
+pwsh tools/ctek-leds.ps1 -Image snap.jpg -Annotate leds.png  # check the layout on a picture
+pwsh tools/ctek-leds.ps1 -Image snap.jpg -Find             # list bright spots, to recalibrate
+```
 
-So a change takes up to ~4 s to show, and a single bad frame never does. The step is the
-highest step light that isn't off.
+Output is one line, e.g. `step 4/8 Absorption  mode car+agm  power on  error off`. `-Json`
+gives every light's state and peak brightness.
 
-- **Data:** `/status`, `/events` (live) and `/history`, from a few hundred bytes per change.
-  Over this link that's far more reliable than pictures.
-- **On the microSD card:** every change (`/log`), with a picture of it (`/snaps`), and status
-  every 10 minutes (`/statuslog`). The ESP32 keeps recording through WiFi dropouts.
-- **Pictures on demand:** `/snapshot.jpg`. JPEG encoding, ~85% of a core, runs only when a
-  picture is wanted.
-- **The charger page** at http://ctek-esp32:8000/:
-  - **Overlay:** a fresh picture with a circle on each LED: filled and coloured when lit,
-    dashed grey when off, pulsing when blinking.
-  - **Reading:** the step, program, power and error above it.
-  - **Updates:** the reading updates live from `/events`, and the picture every minute or on
-    request.
-  - **Find the LEDs:** a button that runs discovery and saves it.
-- **The charges page** at http://ctek-esp32:8000/charges: every charge in the card's log, newest
-  first, with a coloured timeline and a table of stages. Below that is each stage's typical
-  length. The browser does the work, from the whole of `/log`.
-  - **A charge:** a run of readings with a step lit and the power light on. It ends when
-    neither holds, or when the step drops, which starts a new charge. Readings of a bench, with
-    the power light off, don't count.
-  - **Exact or not:** a start is exact only if the change itself was seen.
-    - **"by":** marks a stage already under way when first seen. Its length is a minimum (≥).
-    - **"≤":** marks a change first seen after a restart, which could have happened earlier.
-  - **Ignored:** a step lit for under 15 s just before the next one isn't a stage. Steps light
-    cumulatively, so step 6 can light a moment before step 7.
-  - **Typical length:** the median of stages seen to begin and end, and ended by the next stage,
-    not by unplugging. With an even count, it's the average of the two middle values.
-  - **Tested** against the card's real log and made-up logs covering restarts, unplugging, a
-    step drop and bench readings. The splitting code sits between `//<charges-js>` markers in
-    the firmware, so it can be tested with Node.
-- **`/charges.json`:** the same splitting, done on the ESP32 (`ctek_charges.cpp`), for the CYD
-  display, which has too little memory to read the whole log.
-  - **What it gives:**
-    - `lengths`: for each step, the newest 10 lengths that count as "typical", each as
-      `[start time, seconds, program]`.
-    - `current`: the charge still going, with each stage's start and whether it's exact.
-    - `lines` and `charges`.
-  - **On 2026-12-12:** 520 bytes in 0.35 s for 572 lines, against 115 KB for `/log`.
-  - **Tested:** `node tools/test-charges.js --cpp [log]` builds `ctek_charges.cpp` on this PC
-    with MSVC (via `tools/charges-host-test.cpp`), and checks it agrees with the page's code.
-    - **The cases:** the made-up logs, a real log, and a summer-time log (+01:00) of 12
-      charges, which also checks the limit of 10.
-    - **Live:** `/charges.json` also agreed with the page's code on the live log.
-- **PC tools:**
-  - **`tools/ctek-events.ps1 -Log logs/ctek-events.log`:** follows `/events` and logs each
-    change, catching up from `/history` after a dropout.
-    - **Silent connections:** 45 s with nothing, not even the 15 s keep-alive, counts as a
-      dropout, since a WiFi drop can leave the connection open but dead. Tested on 12 Dec
-      against a fake feed that went silent: it gave up after exactly 45 s.
-    - **Not yet tested:** catching up from `/history` after a real dropout.
-  - **`tools/esp32-ota.ps1`:** builds the firmware and installs it over WiFi.
+- **How it works:**
+  1. It fetches a snapshot, retrying up to 6 times, and rejects frames that arrive short.
+  2. It decodes the picture with .NET, so nothing needs installing.
+  3. At each light's position in `tools/ctek-mxs5-layout.json`, it takes the peak brightness
+     within 3 pixels. A light counts as lit if that peak is at least `minPeak`, and at least 80
+     above the picture's median.
+- **Now 174, and 168 for steps 7 and 8, copied from the ESP32** at 21:59 on 12 Dec, along with
+  its positions. The layout's `minPeakDim` holds the steps 7–8 threshold, from the ESP32's
+  `dim_threshold`. The PC's own `-Discover` drops it when saving.
+  - **Why copied:** brightness tuning set the ESP32 to a fixed exposure of 128 lines, so
+    snapshots no longer saturate the LEDs. At that exposure, step 7 reads 192–241 and the
+    brightest unlit light up to 138.
+  - **Don't use `-Discover -SaveLayout` at a fixed exposure:** discovery expects auto exposure.
+    On such a snapshot it picked 215, only 5 below step 7.
+- **From 17:29 to 20:46 on 12 Dec, 236:** set by `-Discover -SaveLayout` in Bulk, under auto
+  exposure, after the camera moved.
+- **Before that, 238:** it sat midway between the extremes seen overnight on 11–12 Dec, with
+  the camera's old position.
+  - **Lit lights:** the others saturate, the green power light included, reading 250–255.
+    Step 7 (green) reads only 247–251.
+  - **Unlit lights:** they pick up glow from their neighbours, 12 pixels away, and the glow
+    varies. The motorcycle light, next to the lit car light, read 198–228 and crept up through
+    the night. RECOND read 138–183, and an unlit step next to a lit orange one up to 163.
+    Step 8, next to the dimmer step 7, read only 30–45. Lights with no lit neighbour read
+    12–33.
+  - **History:** the threshold was 235 until 12 Dec. Raising it towards 245, as once planned,
+    would miss step 7.
+  - **Little room:** if an unlit light ever reads lit, or step 7 reads off, the camera's
+    exposure needs changing rather than the threshold.
+- **Tested:**
+  - **First tests:** three saved pictures (before charging, step 3 and step 4) and the live
+    camera (3 snapshots, step 4, car + AGM, power on). All read correctly. Over the poor link,
+    the live reading took 153 s for its 3 snapshots.
+  - **Overnight, 11–12 Dec:** 599 readings in watch mode, with none failed and every step change
+    seen.
+  - **With the 12 Dec layout:** all 57 readable overnight snapshots read correctly (steps 4, 5
+    and 7).
+- **Positions:**
+  - **Now:** the ESP32's, from discovery in Float at 21:59 on 12 Dec. 10 lit LEDs matched (power,
+    steps 1–7, car and AGM), with a fit error of 1.2 px.
+  - **Projected, never seen lit:** step 8 (Pulse) and the error light. Check them with
+    `-Annotate` when they first light.
+  - **After the camera moves** in the box: find the LEDs again on the ESP32, ideally in Float,
+    then copy its `/layout` as in step 5 of "Installing it" above.
+  - **Before the move on 12 Dec:** measured by hand on lit LEDs and faint glow, with step 8 and
+    error estimated.
 
-**Installing it** (once, by USB; after that `tools/esp32-ota.ps1` installs updates over WiFi):
-
-1. Take the ESP32 out of the box and connect it to the PC (COM3).
-2. Build and flash it as in [Building and flashing](#building-and-flashing). The layout starts
-   as the built-in positions from before the move. The serial log should show
-   `microSD: ... MB card` at start-up.
-3. Put the ESP32 back, fit the ferrites, and close the box.
-4. With the charger charging, ideally in Float (step 7 lit, see above), open
-   http://ctek-esp32:8000/, press **Find the LEDs**, and check that the circles sit on the lit
-   LEDs. It takes ~5–10 s: it finds the positions, then tunes the brightness. From the PC
-   instead: `Invoke-WebRequest -Method Post http://ctek-esp32:8000/calibrate`.
-5. For the PC-side reader too: `pwsh tools/ctek-leds.ps1 -Discover -SaveLayout -Annotate leds.png`.
-   This saves discovery's own threshold, at most 240 unless the glow is high.
-
-### WiFi in the box
-
-- **The problem:** before the charger started charging the car (the lid may also have been open
-  then), the link was as good as indoors: 0% loss, ~20 ms. Once it was charging hard, with the
-  lid closed, it fell to **40–84% ping loss** with replies taking 90–1,100 ms. The stream then
-  can't keep a connection, and frames that do arrive are often cut short; the bottom of the
-  picture is missing. It recovered as the charging current tapered (see the overnight log
-  below).
-- **Signal isn't the cause:** the router reports the ESP32 at **−64 dBm**, which should be
-  nearly loss-free. The router hears the ESP32 fine, but the ESP32 can't reliably hear the
-  router, a few centimetres from the charger. So the cause is noise from the charger at the
-  ESP32's end, while it's charging.
-- **Fixes, most effective first:**
-  1. An ESP32-S3 board with an antenna connector (a WROOM-1U module), with the antenna on the
-     far wall of the box or outside it through a waterproof gland.
-  2. Clip-on ferrites on the charger's battery and mains leads, where they leave the charger.
-  3. A ferrite on the ESP32's USB-C cable, next to the board (2–3 turns), and an EMI/RFI
-     filtered power strip.
-  4. The ESP32 as far from the charger as the box allows, the antenna end of its module (the
-     bare board beyond the metal can) facing the house.
-  5. A mesh node nearer the box, for more signal over the noise.
-- **For the LED reader:** a reading from the PC is one ~5–30 KB snapshot, which still gets
-  through between drops. The firmware that reads the LEDs on the ESP32 needs only a few hundred
-  bytes per change, and `/status` reports the WiFi signal the ESP32 sees.
-
-**Overnight, 11–12 Dec.** The PC pinged the ESP32 about every 3 s from 20:47 to 08:49, and
-fetched a snapshot every 10 minutes. The charging step comes from the LED log.
-
-| Time | Charging | Pings | Loss | Median reply |
-|---|---|---|---|---|
-| 20:47–21:12 | Bulk, then Absorption from ~20:50 | 900 | 64% | 404 ms |
-| 21:13–22:25 | Absorption, early | 1,139 | 45% (25–67% per 10 min) | 140–590 ms |
-| 22:25–22:45 | Absorption, tapering | 341 | 8% (13%, then 2%) | 90–150 ms |
-| 22:47–00:44 | Absorption, late | 1,989 | 0.4% | 60–110 ms |
-| 00:45–08:49 | Analyse (3 min), then Float | 8,786 | 0.8% | 63–110 ms, ~200 ms 08:09–08:29 |
-
-- **Loss follows the charging current, not the step.**
-  - **When it recovered:** within 20 minutes, from about 45% to under 1%, at 22:25–22:45.
-    That was two hours before Float, as Absorption's current tapered off.
-  - **What it means:** the charger being on doesn't hurt the link, but charging hard does.
-  - **Not measured:** the current itself. The taper is how Absorption works, not a
-    measurement.
-- **Float was clean:** 0.8% loss over 8 hours, with two exceptions.
-  - **An outage at 03:00:35–03:02:06:** 20 pings lost in a row. The LED reader's only slow
-    reading after 22:23 was at the same time. Its timing suggests something scheduled, perhaps
-    the router, but the cause is unknown.
-  - **Slower replies at 08:09–08:29:** the median doubled to about 200 ms. The cause is also
-    unknown.
-- **Replies stay slower than before charging:** 60–110 ms median, against ~20 ms with the lid
-  open before charging. The slowest reply in each 10 minutes is 0.6–2 s even with no loss. The
-  closed lid and the charger haven't been separated as causes.
-- **Snapshots:** 69 of 70 arrived; the one at 21:34 failed. Four were cut short, all before
-  22:00. From 22:04 every one was whole, 6.4–6.6 KB (slightly larger once steps 5–7 lit).
-- **What it means:**
-  - **When the problem happens:** in the first hours of a charge, until about 22:30 here. A
-    flatter battery would make that longer.
-  - **Riding it out:** the ESP32's own LED reading and microSD log can record through that
-    time.
-  - **Judging the ferrites:** compare loss over the first two hours of a similar charge with
-    them fitted. Float can't show a difference.
-
-### The CYD display (`cyd-display/`)
+## The CYD display (`cyd-display/`)
 
 A CYD (ESP32-2432S028: an original ESP32 with no PSRAM, a 2.8" 320×240 colour screen and
 touch) shows the charger indoors. It draws CTEK's picture of the MXS 5.0, with each LED lit,
-off or blinking as `/status` reports it.
+off or blinking as `/status` reports it. Both views are pictured in
+[The display indoors](#the-display-indoors).
 
 - **The board:** the second of RailInfo's two landscape CYDs.
   - **Identity:** MAC 28:05:a5:2e:f3:30, MicroPython 1.27.0, ILI9342 panel. Its CH340 was on
-    COM4 on 12 Dec, but COM ports shuffle, so check the MAC.
+    COM4 on 12 Dec and COM7 on 13 Dec: COM ports shuffle, so check the MAC.
   - **Shared with RailInfo:** the display driver, `boards.py` and the font are RailInfo's
     (`D:\Projects\RailInfo\clients\cyd`), unchanged, so both clients can live on the board.
 - **The screen:**
@@ -898,6 +808,15 @@ off or blinking as `/status` reports it.
     - **When:** fetched at start and at each new stage, a line at a time, since all 100 would
       be ~33 KB. A failed fetch is retried after 60 s.
     - **In between:** a new stage's time is the `since` of the `/status` that first showed it.
+    - **A gap after the ESP32 restarts:** its `/history` then starts afresh, with no stage
+      change in it, and the CYD skips its first readings (under 10 s of uptime).
+      - **A CYD already running:** it keeps the times it has.
+      - **A CYD that starts then:** it shows no stage times until the next stage begins. Seen
+        on 13 Dec, with the ESP32 up since 22:13 on 12 Dec: first in `render_screen.py`, then
+        on the board itself, once it was moved to the PC and had started again (`Updated
+        17:12:24`, and nothing on the right).
+      - **The fix, not yet made:** take them from `/charges.json`'s `current.stages`, which
+        the card's log keeps across restarts.
   - **Drawing:**
     - **The picture:** no whole screen fits in memory, so the base picture (every LED off)
       streams from flash, 19 rows at a time.
@@ -943,6 +862,40 @@ off or blinking as `/status` reports it.
     to `art/preview/`, which git ignores.
   - **`--green`** (default 0.9): scales the device files' green, since this TFT shows green
     strongly.
+- **Screenshots:** photos of the panel are hard to read, so there are two ways to get the
+  screen as a PNG. Both store the RGB565 values the CYD sends, and the panel shows green more
+  strongly than they do.
+  - **`tools/screenshot.py`, from the board over USB:** it reads the screen back from the
+    display's own memory.
+    - **How:** it opens the port with DTR and RTS low, so the board isn't reset, and stops the
+      client with Ctrl-C; the screen keeps its picture. In the raw REPL it reads the display's
+      memory with RAMRD (0x2E) over the display's MISO (GPIO 12), a row at a time, then resets
+      the board so the client starts again. It needs pyserial, so run it with the uv mpremote
+      tool's Python.
+    - **A quirk:** each pixel's red byte comes one pixel late. The first try showed coloured
+      fringes, and the tool allows for it.
+    - **As the screen is:** `screenshot.py COM7 now.png`. It takes ~30 s, mostly the serial
+      transfer.
+    - **At a past moment:** `--draw zoom|whole --at TIME --rssi N` has the board draw that view
+      itself, with `ctek_board.py`, from the card's log as below. Learning is switched off for
+      it, so `/ctek/learned.json` isn't touched.
+  - **`tools/render_screen.py`, on the PC:** runs `ctek_board.py` on CPython against a
+    stand-in display that keeps every pixel sent to it. MicroPython's `framebuf`, `uctypes` and
+    ticks are replaced by small CPython versions; the board's files and RailInfo's shared ones
+    are used unchanged.
+    - **Live,** from the ESP32's `/status` and `/history`, read in the order the CYD reads them:
+      `python -I cyd-display\tools\render_screen.py zoom.png --view zoom`
+    - **At a past moment,** from the card's log: the changes since the ESP32 last started stand
+      in for `/history`. The log has no WiFi strength, so give it, e.g.
+      `--at 2026-12-12T19:58:59 --rssi -71`.
+  - **Checked on 13 Dec:** for the moments of the photos in
+    [The display indoors](#the-display-indoors) (`--at 2026-12-12T19:58:59 --rssi -71`, and
+    `--view whole` or `--draw whole` with `--at 2026-12-12T19:59:20 --rssi -72`):
+    - **Board and PC agree:** the board's screens, read back, matched the PC's drawings in all
+      76,800 pixels of each view. The PNG files are identical.
+    - **The text:** the same as in the photos, line for line.
+    - **Afterwards:** the client restarted and read every ~5 s, with the WiFi driver's memory at
+      ~33 KB.
 - **Installing:**
   1. Copy `ctek_config.py.example` to `ctek_config.py` (ignored by git) and fill in the WiFi.
   2. `pwsh cyd-display/deploy.ps1 -Port COM4 -Autostart`.
@@ -976,150 +929,20 @@ off or blinking as `/status` reports it.
     - **Today's charge:** it gave step 5 at `~21:28`, then `due` after that. After Analyse,
       without Recond, it predicts step 7.
     - **Live from boot:** `3 by 17:26  4 17:32  5 ~21:27`.
+  - **The estimate's first real test:** it gave Absorption's end as ~21:27, from the seed of
+    235 min. Analyse began at 19:55:06, after 2 h 22 min.
+    - **Learned:** at 21:37 `/ctek/learned.json` held step 4, 8,539 s (from 17:32:47), and
+      step 5, 178 s (from 19:55:06). Both match the event log to the second.
+    - **Not changed yet:** with two figures, the median takes the upper one, so Absorption
+      still estimates 235 min until a third charge.
   - **Colours:** they look right on the panel with `--green` at 0.9.
 - **Watching it over USB:** connecting with `mpremote` stops the running client, so reset the
   board afterwards. Reading the serial port with DTR and RTS low watches it without stopping
   it.
 
-## Comparing the two cameras
+## The Raspberry Pi camera
 
-- **`compare.html`:** open it in a browser on the local network to see both live streams side by
-  side. If a name doesn't resolve, pass addresses: `compare.html?pi=192.168.1.116&esp=192.168.1.229`.
-- **`tools/measure-stream.py`:** reads both streams at the same time (default 30 s), so they get
-  the same network conditions. It reports connect time, time to first frame, snapshot time,
-  resolution, frame rate, frame interval and its variation, longest gap, frame sizes and
-  bandwidth. `--save DIR` keeps one frame from each camera.
-
-```powershell
-python tools/measure-stream.py -t 60 --save shots
-```
-
-### How latency is measured
-
-Latency here is the time from the scene changing to the whole frame having arrived on the PC.
-A browser then adds its own decode and display time.
-
-1. Run `tools/latency-clock.py` on the Pi (see its header) and open `http://ctek-pi:8080/` on a
-   phone held in front of both cameras. The page shows the time six times, and keeps in step with
-   the Pi's clock rather than the phone's.
-2. `python tools/record-latency.py shots/latency` reads both streams for 10 s and saves every
-   frame. Its file name is the clock time it finished arriving, using the same clock: the script
-   measures this PC's offset from it first. This PC's own clock was ~0.5 s off internet time,
-   so the shared clock matters.
-3. Read the clock in a sample of frames by eye; latency is the file name minus the time in the
-   picture. The last digit or two blur because the page redraws faster than the camera's
-   exposure, so a reading is good to ~20 ms.
-
-The absolute figures carry up to ~±30 ms from the two clock syncs, plus the phone screen's own
-display delay (~10–30 ms, which makes both cameras look slower). The difference between the two
-cameras doesn't depend on either.
-
-### Results
-
-Measured on 2026-12-10 with the two cameras side by side, pointed at the same corner of a room
-lit by a lamp and fading daylight. The stream figures come from two 60 s `measure-stream.py`
-runs that read both cameras at the same time; where there are two numbers, they are run 1 / run 2.
-During both runs a Chrome tab on the PC was also watching the ESP32, so it was serving two
-viewers while the Pi served one.
-
-| | Raspberry Pi 1 B+ (`ctek-pi`) | ESP32-S3 (`ctek-esp32`) |
-|---|---|---|
-| Camera sensor | OV5647, 5 MP, read out at 1296×972 and scaled down | GC0308, 0.3 MP, 640×480 is its full resolution |
-| JPEG encoding | Pi's hardware encoder | Software on the ESP32: ~83 ms per frame alone, ~90 ms with two viewers |
-| Stream | 640×480 | 640×480 |
-| Frames made | ~9–10 fps | 10 fps alone (11.4 fps maximum); 9.2–9.8 fps with two viewers |
-| Frame size (same scene) | 18.5 / 18.8 KB | 14.9 / 17.4 KB (quality 50; ~22 KB in a brighter scene) |
-| One viewer receives | **9.9 / 10.0 fps**, ~185 KB/s | **7.3 / 8.6 fps**, ~127 KB/s (7.8 fps earlier with no other viewer) |
-| Frame interval spread (std dev) | 37 / 38 ms | 134 / 50 ms |
-| Longest gap between frames | 651 / 363 ms | 2165 / 330 ms (the 2.2 s stall didn't recur) |
-| Two viewers, each | not measured | 6.9 fps, ~150 KB/s |
-| Snapshot request (median) | ~100 ms | 127–207 ms |
-| **Latency** (scene → frame received on the PC; 10 s run, ~20 frames read) | **~190 ms** (177–200 ms); ~570 ms at worst during a 1 s delivery stall, back to normal within a second | **~365 ms** (275–440 ms, varies frame to frame) |
-| Stream available after power-on | **~3 min** | **~4–5 s** (WiFi joins in ~4 s) |
-| Free memory | 281 MB | 202 KB internal RAM, 6.6 MB PSRAM |
-| WiFi | USB adapter (rt2800usb) | Built in, 2.4 GHz, ~−40 dBm here |
-
-Picture, same scene:
-
-| | Raspberry Pi | ESP32 |
-|---|---|---|
-| Field of view | ~54°×41° (Camera v1.3 lens) | About the same angle per pixel: matching objects are about the same size. Portrait while the board lies on its side (the picture is rotated 90°) |
-| Colour, room scene | Cool: black objects look blue, the lamp-lit wall green-yellow | With the green fix: lamp light warm yellow, black objects neutral, the wall olive. Before it: a strong orange-pink cast |
-| Colour, white card (see below) | Shadowed patch blue (b* −7 to −10); lamp-lit band **green** (a* −5 to −8) | **Near neutral under both lights** with the green fix (a* −0.8 to −0.2); before the fix, magenta (a* +15.6) |
-| Detail | Clean, little noise, smooth gradients; close objects are out of focus (fixed-focus lens) | Sharper on close objects (small print readable where the Pi's is blurred); more noise and visible JPEG blocks at quality 50 |
-
-**Why the ESP32 is ~175 ms slower:** each frame is encoded in software (~90 ms). Sending it then
-takes ~120 ms, since ~15 KB goes out at ~130 KB/s (see
-[Why a viewer gets ~8 fps](#why-a-viewer-gets-8-fps-not-10)). On top of that, a frame can wait
-up to one more frame time for the previous send to finish, which is why its latency varies by
-~170 ms. The Pi encodes in hardware and sends faster. In the latency run, the ESP32's left and
-right copies of the clock read one screen refresh (~17 ms) apart: with the board on its side, its
-sensor reads the picture out from one side to the other.
-
-**White card:** a sheet of white paper ~20 cm from both cameras, in the evening with the room
-lamp on. Most of the sheet was in a sharp-edged shadow, lit by cooler light than the lamp, with
-a lamp-lit band along two edges. Both cameras were measured on the same shadowed patch, just
-above a phone lying on it, in 5–7 snapshots each. Both white balances were automatic. Nothing
-was clipped, and readings varied by less than 1 between snapshots.
-
-| | Raspberry Pi | ESP32 before the fix | ESP32 with the green fix |
-|---|---|---|---|
-| Mean RGB | 179, 189, 204 | 230, 200, 228 | 227, 230, 232 |
-| CIELAB L*, a*, b* | 76.2, −0.2, −9.1 | 83.7, +15.6, −10.3 | 91.1, −0.8, −1.4 |
-| R/G, B/G | 0.95, 1.08 | 1.15, 1.14 | 0.99, 1.01 |
-| Colour error (√(a*² + b*²)) | 9.1 | 18.7 | **1.6** |
-
-A perfect render of white paper has a* and b* near 0. A difference of about 2 is just visible,
-and over 10 is obvious.
-
-- **The ESP32 was strongly magenta** (a* +15.6): its green came out ~13% below red and blue.
-  The tint was in the sensor's own output, not added by the ESP32's JPEG encoding: the raw
-  frame's colour for the same patch (`y 410 9 100 120` over USB) was Cb +5, Cr +15, matching
-  the JPEG. Auto white balance doesn't correct it, and it resets its own green gain (0x5B) to
-  0x40 if that's changed.
-- **The fix:** raise the sensor's green pre-gains, registers 0x53 and 0x56 (the two green pixels
-  of each 2×2 block; 0x80 = ×1). Auto white balance leaves them alone. Measured on the card with
-  auto white balance running:
-
-  | Green pre-gain | 0x80 (×1) | 0x88 | 0x8C | **0x90 (×1.125)** | 0x94 |
-  |---|---|---|---|---|---|
-  | a*, b* | +14.6, −5.9 | +7.2, −0.1 | +3.6, +1.0 | **+0.1, +3.1** | −3.9, +4.5 |
-
-  The firmware now sets 0x90 at start-up (`GC0308_GREEN_GAIN`). After a restart, auto white
-  balance settled near neutral (a* −0.8, b* −1.4). Checked under evening lamp light only.
-- **The Pi's blue on that patch is mostly the light, not a fault.** The Pi balances for the
-  lamp, the main light in its view, and renders the lamp-lit band of the same sheet close to
-  neutral on the blue–yellow axis (b* +1 to +3). A patch lit by cooler light then comes out blue
-  under that same white balance. The ESP32 corrects the lamp less: it shows the shadowed patch
-  neutral and the lamp-lit band warm (raw Cb −12, Cr +5 with exposure halved to avoid clipping).
-  Under mixed light, both are defensible.
-- **The Pi is green under the lamp.** In a second run, the card was moved further into the
-  lamp's light. A soft shadow still covered most of it, with a directly lit band along the top
-  that both cameras could see. On that band both agree on warmth (b* +2.4 Pi, +2.6 ESP32), but
-  the Pi reads a* −8.2 against the ESP32's −0.5. On the rest of the card the Pi reads a* −2.4 to
-  +0.8, b* −6.5 to −7.6, and the ESP32 a* −0.5 to −0.2, b* −2.9 to +2.6. The ESP32 is near neutral
-  under both lights, though its green fix was set under only one, so it's a fair reference.
-  The Pi renders the lamp's light ~8% too green relative to the other light, which no single
-  white balance can correct. That points to the Pi's colour matrix not suiting this lamp's
-  (probably LED) spectrum.
-- **Tuning tried on the Pi**, each with auto white balance:
-  - **`sensitivity_r` / `sensitivity_b`** only relabel the colour temperature; the gains, and so
-    the picture, stay the same.
-  - **`bias_ct`** 4400 K at `bias_proportion` 0.1 / 0.3 / 1.0 moved the estimate only from
-    3,740 K to 3,860 K (shadowed patch b* −10.9 → −8.1).
-  - **Widening `transverse_pos` / `transverse_neg`** from 0.032 / 0.043 to 0.08 and 0.15, which
-    lets the search go further off the ideal-light curve, left the lamp band green (a* −9.5,
-    −10.4).
-  - **The Incandescent, Tungsten and Indoor modes** were bluer still, at colour errors of 20, 18
-    and 12.5.
-  - **Manual gains** can make one light neutral but not both: about red ×1.08 and blue ×0.88 for
-    the shadowed patch (turning lamp-lit white yellow), or about red ×1.14 and blue ×1.03 for the
-    lamp band (turning the rest magenta).
-
-  So the Pi stays on its standard tuning. A proper fix would recalibrate its colour matrix with
-  a colour chart (for example a ColorChecker) and Raspberry Pi's camera tuning tool. libcamera
-  reads a modified tuning only once per process, so test each setting in a fresh one.
-
-**Still to do:** power draw (needs a USB power meter), and the ESP32's green fix in daylight.
-For the LED reader, the ESP32's white balance would be locked as well as its exposure (0x22
-bit 1).
+The first camera, a Raspberry Pi 1 B+ with the original camera module, is shut down. Its setup
+(the stream service, boot-time tuning, the SD card, known issues) and the side-by-side
+comparison with the ESP32 (frame rate, latency, colour) are in
+[docs/raspberry-pi.md](docs/raspberry-pi.md).
