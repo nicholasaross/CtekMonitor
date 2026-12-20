@@ -3,9 +3,9 @@
 WIFI_SSID = "your-ssid"
 WIFI_PASSWORD = "your-password"
 
-# The ESP32 camera in the charger box. An IP address: MicroPython here can't resolve local
-# host names (ctek-esp32 is 192.168.1.229).
-STATUS_URL = "http://192.168.1.229:8000/status"
+# The ESP32 camera in the charger box, by name: the router's DNS resolves it, and DHCP can
+# change its address (.229 until 12 Dec, .230 on 20 Dec). An IP address works too.
+STATUS_URL = "http://ctek-esp32:8000/status"
 
 # How often to ask. The ESP32 judges each LED over 4 seconds, so faster gains little.
 POLL_INTERVAL_S = 5

@@ -113,7 +113,7 @@ def main():
     ap.add_argument("--at", help="with --draw: a time on the ESP32's clock")
     ap.add_argument("--log", help="with --draw: the card's log as a file, instead of /log")
     ap.add_argument("--rssi", type=int)
-    ap.add_argument("--esp", default="http://192.168.1.229:8000")
+    ap.add_argument("--esp", default="http://ctek-esp32:8000")
     ap.add_argument("--scale", type=int, default=2)
     args = ap.parse_args()
     if args.draw and not args.at:

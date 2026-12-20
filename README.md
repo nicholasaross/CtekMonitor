@@ -131,7 +131,10 @@ Since 2026-12-11 the ESP32 watches the charger's LEDs, which can't otherwise be 
 - **Power:** the ESP32 runs from a Raspberry Pi 27 W USB-C adapter. That's suitable: 5.1 V at up
   to 5 A against the ESP32 and camera's well under 1 A, well regulated, isolated and mains
   filtered. Check its rated operating temperature against winter lows outdoors.
-- **Address:** the ESP32 still gets 192.168.1.229 from the router (`ctek-esp32`).
+- **Address:** from the router by DHCP, so it can change: 192.168.1.229 until 12 Dec, then
+  192.168.1.230 on 20 Dec. Use the name `ctek-esp32`, which the router's DNS resolves. The CYD
+  display uses the name too (since 20 Dec), and looks it up again when a connection fails. A
+  DHCP reservation on the router would keep the address fixed.
 - **The picture:** the panel sits low and left of centre.
   - **Under auto exposure:** the dark box brightens, and each lit LED is a saturated white dot
     with a coloured halo.

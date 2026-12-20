@@ -6,7 +6,7 @@ them as a PNG. MicroPython's framebuf, uctypes, micropython.const and ticks are 
 CPython versions here; the board's files and RailInfo's shared ones are used unchanged.
 
     python -I cyd-display/tools/render_screen.py OUT.png [--view zoom|whole] [--scale 2]
-        [--esp http://192.168.1.229:8000] [--at 2026-12-12T19:59:20 [--log FILE]] [--rssi -72]
+        [--esp http://ctek-esp32:8000] [--at 2026-12-12T19:59:20 [--log FILE]] [--rssi -72]
 
 Live (the default): /status, then /charges.json (or /history if that has nothing that agrees
 with /status) from the ESP32, as the CYD reads them.
@@ -177,7 +177,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("out")
     ap.add_argument("--view", choices=("zoom", "whole"), default="zoom")
-    ap.add_argument("--esp", default="http://192.168.1.229:8000")
+    ap.add_argument("--esp", default="http://ctek-esp32:8000")
     ap.add_argument("--at", help="a time on the ESP32's clock, e.g. 2026-12-12T19:59:20")
     ap.add_argument("--log", help="the card's log as a file, instead of the ESP32's /log")
     ap.add_argument("--rssi", type=int, help="the WiFi strength to show, in dBm")

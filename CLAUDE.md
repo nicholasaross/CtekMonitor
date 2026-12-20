@@ -51,6 +51,11 @@ work.
   - **The ferrite test (Next steps 1):** `logs/ferrite-2026-12-20/`, 8 h from 13:11:53, pinging
     .230. `start.txt` has the boot times.
   - **The event logger:** connected at 13:09:22.
+- **The CYD (COM7) couldn't reach the ESP32** at its new address. Its `ctek_config.py` now uses
+  the name `ctek-esp32`, which it resolves through the router's DNS (6 ms; the old note that it
+  couldn't was out of date). `ctek_client.py` keeps the address and looks it up again after a
+  failed connection. Deployed ~13:31: reading step 3 Bulk, `wifi-mem` ~33 KB. No stage times
+  until the firmware fix is installed.
 - **The charger's power light went off at 14:17 on 16 Dec,** the card log's last line before
   today, with the ESP32 up 317,032 s (since 22:13 on 12 Dec). When the ESP32 itself went off
   isn't logged.

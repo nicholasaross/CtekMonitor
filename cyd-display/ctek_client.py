@@ -173,13 +173,20 @@ def connect_wifi(board):
     return None
 
 
+_addrs = {}   # (host, port) -> address, kept until a connection to it fails
+
+
 def _http_open(url, timeout=HTTP_TIMEOUT_S):
-    """Sends a minimal HTTP/1.0 GET and returns the socket. The URL needs an IP address:
-    MicroPython here can't resolve local host names."""
+    """Sends a minimal HTTP/1.0 GET and returns the socket. The host can be a name: the router's
+    DNS resolves ctek-esp32, whose address DHCP can change. It's looked up once, and again after
+    a connection fails, so a moment's DNS trouble can't stop the polls."""
     _, _, rest = url.partition("://")
     hostport, _, path = rest.partition("/")
     host, _, port = hostport.partition(":")
-    addr = socket.getaddrinfo(host, int(port) if port else 80)[0][-1]
+    key = (host, int(port) if port else 80)
+    addr = _addrs.get(key)
+    if addr is None:
+        addr = _addrs[key] = socket.getaddrinfo(key[0], key[1])[0][-1]
     s = socket.socket()
     s.settimeout(timeout)
     try:
@@ -188,6 +195,7 @@ def _http_open(url, timeout=HTTP_TIMEOUT_S):
                 "\r\nConnection: close\r\n\r\n").encode())
     except Exception:
         s.close()
+        _addrs.pop(key, None)   # it may have moved: look it up again next time
         raise
     return s
 
