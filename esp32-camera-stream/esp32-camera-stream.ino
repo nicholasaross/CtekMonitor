@@ -33,6 +33,7 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <SD_MMC.h>
+#include <ff.h>       // FatFs itself, for listing the pictures in one pass (handleSnapsList)
 #include <Update.h>
 #include <WiFi.h>
 #include <esp_camera.h>
@@ -464,14 +465,19 @@ static void startSd() {
   LOG("microSD: %u MB card, %u MB used", (unsigned)sdSizeMb.load(), (unsigned)sdUsedMb.load());
 }
 
-static void sdAppend(const char *path, const char *line) {
-  if (!sdOk) return;
-  std::lock_guard<std::mutex> lock(sdMutex);
+// Appends a line to a log on the card; sdMutex held.
+static void appendLine(const char *path, const char *line) {
   File f = SD_MMC.open(path, FILE_APPEND);
   if (!f) return;
   f.print(line);
   f.print('\n');
   f.close();
+}
+
+static void sdAppend(const char *path, const char *line) {
+  if (!sdOk) return;
+  std::lock_guard<std::mutex> lock(sdMutex);
+  appendLine(path, line);
 }
 
 // Saves a JPEG to the card as /ctek/snaps/YYYYMMDD-HHMMSS.jpg (or up<uptime>.jpg before the
@@ -1550,29 +1556,85 @@ static void handleChargesJson(WiFiClient &c) {
   sendJson(c, json.c_str(), json.size());
 }
 
-// The pictures saved on the card, as JSON: {"snaps":[{"name":..,"size":..},...]}.
-static void handleSnapsList(WiFiClient &c) {
+// Opens the pictures' folder with FatFs; sdMutex held. FatFs numbers its volumes ("0:/ctek/snaps")
+// and the card is the only one mounted, but its number isn't exposed, so each is tried once.
+static FRESULT openSnapsDir(FF_DIR &dir) {
+  static int drive = -1;
+  char path[32];
+  for (int d = drive < 0 ? 0 : drive; d < (drive < 0 ? FF_VOLUMES : drive + 1); d++) {
+    snprintf(path, sizeof path, "%d:%s", d, SNAPS_DIR);
+    if (f_opendir(&dir, path) == FR_OK) {
+      drive = d;
+      return FR_OK;
+    }
+  }
+  return FR_NO_PATH;
+}
+
+// The pictures saved on the card, as JSON: {"snaps":[{"name":..,"size":..},...]}, in the folder's
+// order (oldest first), sent as it's read.
+//
+// Arduino's openNextFile() opens each file by name, and on FAT each open searches the folder from
+// its start, so listing n pictures took ~n^2/2 entry reads, all holding the card's lock. On
+// 2026-12-20, with thousands of pictures, that took ~15 minutes: the capture task and the main
+// loop waited for the card, and nothing new could connect. FatFs's f_readdir() gives each name and
+// size in one step along the folder, and the lock is held only while reading a batch of entries,
+// never while sending them.
+static void handleSnapsList(WiFiClient &c, const String &ip) {
   if (!sdOk) {
     sendError(c, 503, "No microSD card");
     return;
   }
-  String json = "{\"snaps\":[";
+  FF_DIR dir;   // FatFs's DIR, renamed by ESP-IDF to keep clear of POSIX's
+  FRESULT opened;
   {
     std::lock_guard<std::mutex> lock(sdMutex);
-    File dir = SD_MMC.open(SNAPS_DIR);
-    bool first = true;
-    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
-      if (!f.isDirectory()) {
-        json += first ? "\n" : ",\n";
-        json += "{\"name\":\"" + String(f.name()) + "\",\"size\":" + String((unsigned)f.size()) + "}";
-        first = false;
-      }
-      f.close();
-    }
-    dir.close();
+    opened = openSnapsDir(dir);
   }
-  json += "\n]}\n";
-  sendJson(c, json.c_str(), json.length());
+  if (opened != FR_OK) {
+    sendError(c, 500, "Can't read the pictures' folder on the card");
+    return;
+  }
+  static const char head[] =
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: application/json\r\n"
+      "Cache-Control: no-cache, private\r\n"
+      "Access-Control-Allow-Origin: *\r\n"
+      "Connection: close\r\n\r\n"   // no length: the reply ends when the connection closes
+      "{\"snaps\":[";
+  const uint32_t t0 = millis();
+  uint32_t cardMs = 0;
+  unsigned count = 0;
+  bool ok = writeAll(c, head, sizeof head - 1), more = true;
+  const size_t cap = 4096;
+  std::unique_ptr<char[]> batch(new char[cap]);
+  while (ok && more) {
+    size_t len = 0;
+    {
+      std::lock_guard<std::mutex> lock(sdMutex);
+      const uint32_t t = millis();
+      FILINFO fi;
+      while (len + 300 < cap) {   // room for another entry: a name is at most 255 bytes
+        if (f_readdir(&dir, &fi) != FR_OK || !fi.fname[0]) {
+          more = false;
+          break;
+        }
+        if (fi.fattrib & AM_DIR) continue;
+        len += snprintf(batch.get() + len, cap - len, "%s{\"name\":\"%s\",\"size\":%u}", count ? ",\n" : "\n",
+                        fi.fname, (unsigned)fi.fsize);
+        count++;
+      }
+      cardMs += millis() - t;
+    }
+    if (len) ok = writeAll(c, batch.get(), len);
+  }
+  {
+    std::lock_guard<std::mutex> lock(sdMutex);
+    f_closedir(&dir);
+  }
+  if (ok) ok = writeAll(c, "\n]}\n", 4);
+  LOG("%s GET /snaps: %u pictures in %u ms (card %u ms)%s", ip.c_str(), count, (unsigned)(millis() - t0),
+      (unsigned)cardMs, ok ? "" : ", not all sent");
 }
 
 static bool safeFileName(const String &name) {
@@ -1693,7 +1755,7 @@ static void handleConnection(WiFiClient &c) {
   } else if (path == "/statuslog") {
     serveSdFile(c, STATUS_LOG, "application/x-ndjson");
   } else if (path == "/snaps") {
-    handleSnapsList(c);
+    handleSnapsList(c, ip);
   } else if (path.startsWith("/snaps/") && safeFileName(path.substring(7))) {
     serveSdFile(c, String(SNAPS_DIR) + "/" + path.substring(7), "image/jpeg");
   } else if (path == "/snapshot.jpg") {
@@ -1988,17 +2050,22 @@ static void logStats() {
 }
 
 // Every STATUS_LOG_EVERY_MS: the full status (reading, WiFi signal, memory) to the card.
+// The main loop also accepts connections, so this never waits for the card: if another task is
+// using it, the line is tried again on the loop's next pass. On 2026-12-20 it waited behind a
+// /snaps listing, and for minutes nothing new could connect.
 static void logStatusToCard() {
   static uint32_t lastMs = 0;
   if (!sdOk || millis() - lastMs < STATUS_LOG_EVERY_MS) return;
-  lastMs = millis();
-  sdUsedMb = SD_MMC.usedBytes() / (1024 * 1024);
   char json[1024];
   {
     std::lock_guard<std::mutex> lock(ledMutex);
     readingJson(json, sizeof json, true);
   }
-  sdAppend(STATUS_LOG, json);
+  std::unique_lock<std::mutex> card(sdMutex, std::try_to_lock);
+  if (!card.owns_lock()) return;
+  lastMs = millis();
+  sdUsedMb = SD_MMC.usedBytes() / (1024 * 1024);
+  appendLine(STATUS_LOG, json);
 }
 
 void loop() {

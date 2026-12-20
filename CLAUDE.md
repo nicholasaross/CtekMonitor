@@ -63,7 +63,7 @@ work.
   On 11 Dec, without ferrites, Bulk and early Absorption lost 64%.
 - **Absorption (step 4) from 13:51:31,** in the card's log (checked 13:59), so this boot now
   has a timed line.
-- **Firmware built, not installed** (rebuilt 14:34, 1,327,984 bytes). It has three changes:
+- **Firmware built, not installed** (rebuilt 15:48, 1,327,936 bytes). It has four changes:
   - **The uptime fix:** changes logged before the clock was set are placed by their uptime
     (README "The charges page"). Tests pass.
   - **`/panel.rgb565`** for the CYD's live view (`ctek_panel.cpp`; README "How the firmware
@@ -71,6 +71,9 @@ work.
   - **The slow-blink fix:** blinking holds until 12 s dark (`Reader::kBlinkHold`). A change
     straight back to the state before the last picture, within a minute, gets no picture at
     once. README "Reading the lights on the ESP32", "Slow blinks".
+  - **The `/snaps` fix:** one pass with FatFs's `f_readdir()`, the card's lock held only per
+    batch of ~80 entries, the reply streamed. The main loop's status write no longer waits for
+    the card. Compiled only, not tried on the device (README, after the table of URLs).
   - **When to install:** in Float. The rule was never before this boot has logged a change with
     a time, since a restart drops the untimed changes of a boot with no timed line. Absorption's
     line now meets it, but the plan stays Float.
@@ -335,8 +338,8 @@ work.
    - **Then:** add a screenshot of it to README "The display indoors" (`docs/images/`).
    - **The slow-blink fix on the device:** the next time the charger loses its battery, power
      should read `blinking` steadily, and read `off` ~12 s after the flashing stops.
-   - **Also to fix:** `/snaps` shouldn't hold the card's lock for the whole listing, nor should
-     the main loop wait on the card. Until then, don't open it.
+   - **The `/snaps` fix on the device:** open `/snaps` and check that `/status` still answers
+     during it. The serial log gives the listing's time and its time on the card.
 1. **Judge the ferrites:** 12 Dec's log is done (see State), but its charge started from a full
    battery.
    - **Still to do:** log the first ~2 h of a charge from a flatter battery. Float can't show a
@@ -515,8 +518,9 @@ work.
   `tools/esp32-serial.py [--reset] SECONDS [COMMAND ...]` does this; `--reset` catches the
   start-up log.
 - **Windows `ping`:** reports success on "Destination host unreachable"; check for `TTL=`.
-- **Don't open the ESP32's `/snaps`:** with thousands of pictures, the listing holds the card's
-  lock for many minutes, and the ESP32 stops accepting connections (20 Dec; see State).
+- **Don't open the ESP32's `/snaps` until the 20 Dec firmware is installed:** with thousands of
+  pictures, the old listing holds the card's lock for many minutes, and the ESP32 stops
+  accepting connections (see State, 20 Dec).
 - **Pi:**
   - **Before camera tests, `apt` or `daemon-reload`:** stop `pi-camera-stream` first, or the
     watchdog can reset the Pi (`docs/raspberry-pi.md` "Known issues").

@@ -304,13 +304,13 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/update?key=… | POST a firmware `.bin` to install it over WiFi (`tools/esp32-ota.ps1`) |
 | http://ctek-esp32:8000/log | Every change ever recorded, from the microSD card (one JSON object per line) |
 | http://ctek-esp32:8000/statuslog | A status line every 10 minutes from the card (reading, WiFi signal, memory) |
-| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>`. **Slow with thousands of pictures, and it blocks the ESP32 meanwhile:** see below |
+| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>`. **Until the 2026-12-20 firmware is installed, it blocks the ESP32 for minutes:** see below |
 | http://ctek-esp32:8000/live | Web page with the live stream |
 | http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
 | http://ctek-esp32:8000/snapshot.jpg | A fresh single frame as a JPEG |
 | http://ctek-esp32:8000/panel.rgb565?w=320&h=159&green=90 | The LEDs alone, for the CYD display's live view: cropped, turned level, ringed as read, as raw RGB565 (see [How the firmware works](#how-the-firmware-works)). Built on 2026-12-20, not installed yet |
 
-**`/snaps` holds the card's lock while it lists, and the ESP32 stops answering meanwhile.**
+**`/snaps` held the card's lock while it listed, and the ESP32 stopped answering meanwhile.**
 - **What happened:** on 2026-12-20 a `/snaps` request at ~13:42 ran for ~15 minutes. The card
   had thousands of pictures (32 MB used, ~6 KB each at the fixed exposure).
 - **What waited for the card:** at 13:51:31 the capture task, writing the change to Absorption
@@ -318,7 +318,18 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
   line, stopped accepting connections. Pings went from ~20 ms to 300–1100 ms, with losses.
 - **What it cost:** nothing was lost. The change reached the card's log once the listing
   ended, at 13:57:33.
-- **Until it's fixed:** don't open `/snaps`. Single pictures at `/snaps/<name>` are fine.
+- **Why it was slow:** Arduino's `openNextFile()` opens each file by name. On FAT each open
+  searches the folder from its start, so listing n pictures read ~n²/2 folder entries.
+- **The fix** (built on 2026-12-20, compiled but not installed or tried on the device yet):
+  - **One pass:** the listing reads the folder with FatFs's own `f_readdir()`, which gives each
+    name and size in one step along it.
+  - **Short holds:** it holds the card's lock only while reading ~80 entries at a time, and
+    sends each batch with the lock released. The reply is streamed, not built whole in memory.
+  - **The main loop never waits for the card:** if another task has it, the 10-minute status
+    line is tried again on the loop's next pass.
+  - **What to check once installed:** the serial log gives each listing's time, and the time
+    spent on the card. `/status` should answer during a listing.
+- **Until it's installed:** don't open `/snaps`. Single pictures at `/snaps/<name>` are fine.
 
 The charger page and the JSON endpoints came with the firmware written on 2026-12-11. It was
 installed by USB on 2026-12-12, and every update since has gone over WiFi, the last at 22:13
