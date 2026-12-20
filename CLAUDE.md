@@ -63,43 +63,74 @@ work.
   On 11 Dec, without ferrites, Bulk and early Absorption lost 64%.
 - **Absorption (step 4) from 13:51:31,** in the card's log (checked 13:59), so this boot now
   has a timed line.
-- **Firmware built, not installed** (rebuilt 15:48, 1,327,936 bytes). It has four changes:
-  - **The uptime fix:** changes logged before the clock was set are placed by their uptime
-    (README "The charges page"). Tests pass.
-  - **`/panel.rgb565`** for the CYD's live view (`ctek_panel.cpp`; README "How the firmware
-    works").
-  - **The slow-blink fix:** blinking holds until 12 s dark (`Reader::kBlinkHold`). A change
-    straight back to the state before the last picture, within a minute, gets no picture at
-    once. README "Reading the lights on the ESP32", "Slow blinks".
-  - **The `/snaps` fix:** one pass with FatFs's `f_readdir()`, the card's lock held only per
-    batch of ~80 entries, the reply streamed. The main loop's status write no longer waits for
-    the card. Compiled only, not tried on the device (README, after the table of URLs).
-  - **When to install:** in Float. The rule was never before this boot has logged a change with
-    a time, since a restart drops the untimed changes of a boot with no timed line. Absorption's
-    line now meets it, but the plan stays Float.
-  - **Four installs over WiFi failed, in Absorption, at the user's request** (README "How the
-    firmware works", "Updates over WiFi"). Each time pings died 4–8 s after the upload
-    started, and the ESP32 restarted on the old firmware.
+- **Analyse (step 5) at 19:14:25, Float (step 7) at 19:17:24:** Bulk ~43 min, Absorption 5 h
+  23 min (2 h 22 min on 12 Dec, from a full battery), Analyse 179 s.
+- **The new firmware is installed:** commit `6e99482`, running since ~20:20:42. The seventh
+  install over WiFi went in, but took ~14 minutes (see below).
+  - **The uptime fix works:** `/charges.json`'s current charge now has Bulk from 13:08:47,
+    Absorption 13:51:31, Analyse 19:14:25 and Float 19:17:24, all `exact`. Before, it began
+    "by 13:51". Lengths: Bulk 2,564 s, Absorption 19,374 s (and 8,539 s on 12 Dec), Analyse
+    178 and 179 s. Soft start (8 s) is left out, as a step under 15 s.
+  - **`/panel.rgb565` works:** a 320×159 picture in Float, rings and labels on all 14 LEDs, steps
+    1–7 lit. One fetch took 14.8 s (first byte 3.8 s), on a slow link.
+  - **The `/snaps` fix works:** 1,976 pictures (11.7 MB) listed in 31 s, with `/status`
+    answering every second throughout. Before, ~15 minutes with the ESP32 unreachable. The
+    time on the card itself is only in the serial log.
+  - **The slow-blink fix:** installed, not yet seen; it needs the charger to lose its battery.
+  - **The seventh install, 20:06:51, curl unpaced** (README "Updates over WiFi"):
+    - **The network nearly died:** a probe twice a second (`logs/ferrite-2026-12-20/
+      ota-7-probe.log`) got HTTP 503 ("installing") at 0.6 s and 1.2 s. From 3.2 s, no ping or
+      HTTP got through, bar an occasional 503 or a ping at 0.5–1.7 s.
+    - **But data trickled in:** Windows kept sending after curl gave up at 120 s, the ESP32
+      never went 30 s without data, and it had the whole image by ~20:20:40: ~1.5 KB/s on
+      average.
+    - **So the earlier six probably failed only because the trickle stopped** before the image
+      was in.
+    - **The cause of the near-dead network is still unknown,** and the new firmware has the
+      same update handler. Expect future installs over WiFi to behave the same until the
+      serial log shows why.
+  - **Six installs over WiFi failed before it:** four in Absorption and one in Float at the
+    user's request, and one in Float as planned (README "How the firmware works", "Updates
+    over WiFi"). Each time pings died soon after the upload started, and the ESP32 restarted
+    on the old firmware.
     - **14:41:53, unpaced:** restarted at 14:50:44.
-    - **15:01:15, at 24 KB/s:** ~150 KB arrived; restarted at 15:02:52.
-    - **15:09:27, at 64 KB/s:** ~460 KB arrived; restarted at 15:10:46.
-    - **15:54:07, up to 200 KB/s,** after 40 min with no lost ping: ~950 KB arrived;
+    - **15:01:15, at 24 KB/s:** curl handed over ~150 KB; restarted at 15:02:52.
+    - **15:09:27, at 64 KB/s:** ~460 KB handed over; restarted at 15:10:46.
+    - **15:54:07, up to 200 KB/s,** after 40 min with no lost ping: ~950 KB handed over;
       restarted at 15:56:40.
-    - **The faster the start, the more arrived:** what stops it is tied to time, not to the
-      amount sent.
-    - **Still on the old firmware:** `/panel.rgb565` gives 404.
+    - **19:20:56, in Float, unpaced,** after 3 h with no lost ping: pinging every ~0.8 s
+      (`logs/ferrite-2026-12-20/ota-float-pings.log`), the last reply was 19:20:54 and none
+      came from 19:20:55 until the restart at 19:22:41. So not the charging current.
+    - **20:00:31, in Float, curl unpaced:** pings died ~5 s in. curl handed over the whole
+      image within its 120 s, but no reply came, and the ESP32 restarted at ~20:03:30, a
+      minute after curl stopped.
+    - **"Handed over" isn't "arrived":** curl counts bytes Windows accepted, and Windows kept
+      sending after curl stopped. So the figures are upper bounds on what arrived.
+    - **A weaker suspect than it looked:** every install that worked on 12 Dec was received by
+      an earlier build, but the build that received all seven today (`727416a`) differs from
+      the 21:57 build, which received the 22:15 install fine, only in `/charges.json`, which
+      runs only on request.
+    - **The faster the start, the more was handed over:** perhaps what stops it is tied to
+      time, not to the amount sent; uncertain, since those figures are upper bounds.
     - **Systematic, cause unknown:** every pace failed the same way, so it isn't just a poor
       link. The event logger (10 s between tries) and the CYD (5 s) don't flood it. Only the
       serial log would show it, which needs the ESP32 on COM3.
-    - **Leave 14:41:53–15:03, 15:09:27–15:11 and 15:54–15:57 out of the ferrite verdict
-      too.**
-  - **Until then:** `/charges.json`'s current charge has only Absorption, `exact: false`
-    (checked 14:36). Soft start and Bulk wait for the uptime fix.
-- **The CYD's third view, "live":** deployed ~14:01 (COM7). The camera's picture of the LEDs,
-  turned level, with the ESP32's rings and labels (README "The CYD display", "The live view").
-  - **Until the firmware is in:** the view is black, with `No picture yet`.
-  - **Tested:** the C++ on snapshots on the PC, the screen on the PC, and the board drawing from
-    a file (209 ms, screenshot matched). `wifi-mem` ~33 KB, heap ~50–54 KB, as before.
+    - **Leave 14:41:53–15:03, 15:09:27–15:11, 15:54–15:57, 19:20:55–19:22:47,
+      20:00:31–20:03:35 and 20:06:51–20:21 out of the ferrite verdict too.**
+  - **The link after the install:** slow, as after the earlier restarts: pings median 135 ms
+    (20:21–20:24), 420 ms average at 20:24, against ~30 ms before 19:20. Watch whether it
+    settles.
+- **The CYD's third view, "live":** deployed ~14:01 (COM7), working end to end since the
+  install (README "The CYD display", "The live view").
+  - **On the board, 20:22:** the user tapped to it; pictures arrived in 11.7 s and 9.9 s.
+    `wifi-mem` stayed ~33 KB.
+  - **Its load on the box's link:** ~100 KB per picture after every reading. At today's
+    ~10 KB/s that keeps the link busy, which may slow it further. If it does, fetch the
+    picture less often (say every 30 s).
+  - **Stage times on the CYD:** it still showed `4 by 13:51` at 20:22. It fetches them only at
+    start and at a new stage, so it gets the exact ones at its next restart or stage.
+  - **Tested before:** the C++ on snapshots on the PC, the screen on the PC, and the board
+    drawing from a file (209 ms, screenshot matched).
   - **Seen in the pictures:** today the power LED's ring sits ~3 camera px right of its glow;
     it was centred on 12 Dec.
 - **My `/snaps` request stalled the ESP32, 13:42–13:57:33.** The listing held the card's lock
@@ -329,22 +360,18 @@ work.
 
 ## Next steps
 
-0. **Install the 20 Dec firmware in Float, then check the CYD's live view from end to end**
-   (see State, 20 Dec). Four attempts over WiFi in Absorption failed the same way, so another
-   is unlikely to work until the cause is found.
-   - **The way forward:** the ESP32 on COM3. The serial log during a bench install shows why
-     the link dies, and USB installs the firmware either way.
-   - **The cost:** moving the ESP32 risks moving the camera, which would mean finding the
-     LEDs again.
-   - **The ESP32's side:** its serial log line for `/panel.rgb565` gives the drawing and sending
-     times. `render_screen.py --view live` fetches one.
-   - **The CYD's side:** tap to the live view. The serial log prints `picture in N ms`; take a
-     `screenshot.py`, and watch `wifi-mem`.
-   - **Then:** add a screenshot of it to README "The display indoors" (`docs/images/`).
+0. **After the 20 Dec firmware (installed ~20:20:42; see State, 20 Dec):**
+   - **Why installs over WiFi nearly stop the network:** seven tries today, the last taking
+     ~14 minutes. Only the serial log can show it, with the ESP32 on COM3: one install on the
+     bench with `tools/esp32-serial.py` open. Moving the ESP32 risks moving the camera, which
+     would mean finding the LEDs again.
+   - **The link after the install:** slow at first (median 135 ms). If it stays slow while the
+     CYD shows the live view, make the CYD fetch the picture less often.
+   - **A screenshot of the live view** for README "The display indoors" (`docs/images/`):
+     `screenshot.py` on COM7, while the CYD shows it.
    - **The slow-blink fix on the device:** the next time the charger loses its battery, power
      should read `blinking` steadily, and read `off` ~12 s after the flashing stops.
-   - **The `/snaps` fix on the device:** open `/snaps` and check that `/status` still answers
-     during it. The serial log gives the listing's time and its time on the card.
+   - **`/panel.rgb565`'s drawing time:** in the ESP32's serial log only.
 1. **Judge the ferrites:** 12 Dec's log is done (see State), but its charge started from a full
    battery.
    - **Still to do:** log the first ~2 h of a charge from a flatter battery. Float can't show a
@@ -523,9 +550,12 @@ work.
   `tools/esp32-serial.py [--reset] SECONDS [COMMAND ...]` does this; `--reset` catches the
   start-up log.
 - **Windows `ping`:** reports success on "Destination host unreachable"; check for `TTL=`.
-- **Don't open the ESP32's `/snaps` until the 20 Dec firmware is installed:** with thousands of
-  pictures, the old listing holds the card's lock for many minutes, and the ESP32 stops
-  accepting connections (see State, 20 Dec).
+- **The ESP32's `/snaps` is safe since the 20 Dec firmware:** the old listing held the card's
+  lock for many minutes with thousands of pictures, and the ESP32 stopped accepting
+  connections. Any older firmware still does.
+- **Installs over WiFi crawl since 20 Dec:** the ESP32's network nearly stops during one, and
+  the image trickles in (14 min on 20 Dec). The PC must keep sending: `esp32-ota.ps1
+  -LimitKBps 10000` uses curl, and Windows goes on sending after curl's timeout.
 - **Pi:**
   - **Before camera tests, `apt` or `daemon-reload`:** stop `pi-camera-stream` first, or the
     watchdog can reset the Pi (`docs/raspberry-pi.md` "Known issues").

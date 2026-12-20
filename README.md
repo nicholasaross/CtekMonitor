@@ -304,11 +304,11 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/update?key=… | POST a firmware `.bin` to install it over WiFi (`tools/esp32-ota.ps1`) |
 | http://ctek-esp32:8000/log | Every change ever recorded, from the microSD card (one JSON object per line) |
 | http://ctek-esp32:8000/statuslog | A status line every 10 minutes from the card (reading, WiFi signal, memory) |
-| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>`. **Until the 2026-12-20 firmware is installed, it blocks the ESP32 for minutes:** see below |
+| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>`. Older firmware blocked the ESP32 for minutes while it listed: see below |
 | http://ctek-esp32:8000/live | Web page with the live stream |
 | http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
 | http://ctek-esp32:8000/snapshot.jpg | A fresh single frame as a JPEG |
-| http://ctek-esp32:8000/panel.rgb565?w=320&h=159&green=90 | The LEDs alone, for the CYD display's live view: cropped, turned level, ringed as read, as raw RGB565 (see [How the firmware works](#how-the-firmware-works)). Built on 2026-12-20, not installed yet |
+| http://ctek-esp32:8000/panel.rgb565?w=320&h=159&green=90 | The LEDs alone, for the CYD display's live view: cropped, turned level, ringed as read, as raw RGB565 (see [How the firmware works](#how-the-firmware-works)). Since 2026-12-20 |
 
 **`/snaps` held the card's lock while it listed, and the ESP32 stopped answering meanwhile.**
 - **What happened:** on 2026-12-20 a `/snaps` request at ~13:42 ran for ~15 minutes. The card
@@ -320,16 +320,18 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
   ended, at 13:57:33.
 - **Why it was slow:** Arduino's `openNextFile()` opens each file by name. On FAT each open
   searches the folder from its start, so listing n pictures read ~n²/2 folder entries.
-- **The fix** (built on 2026-12-20, compiled but not installed or tried on the device yet):
+- **The fix** (installed at ~20:20 on 2026-12-20):
   - **One pass:** the listing reads the folder with FatFs's own `f_readdir()`, which gives each
     name and size in one step along it.
   - **Short holds:** it holds the card's lock only while reading ~80 entries at a time, and
     sends each batch with the lock released. The reply is streamed, not built whole in memory.
   - **The main loop never waits for the card:** if another task has it, the 10-minute status
     line is tried again on the loop's next pass.
-  - **What to check once installed:** the serial log gives each listing's time, and the time
-    spent on the card. `/status` should answer during a listing.
-- **Until it's installed:** don't open `/snaps`. Single pictures at `/snaps/<name>` are fine.
+  - **Tested on the device, 20:23:** 1,976 pictures (11.7 MB) listed in 31 s, and `/status`
+    answered every second throughout. The time went on the slow link carrying the 87 KB
+    reply; the time on the card itself is in the serial log only.
+- **Older firmware still blocks:** don't open `/snaps` on it. Single pictures at
+  `/snaps/<name>` are fine.
 
 The charger page and the JSON endpoints came with the firmware written on 2026-12-11. It was
 installed by USB on 2026-12-12, and every update since has gone over WiFi, the last at 22:13
@@ -383,27 +385,53 @@ that evening.
     and network buffers (`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`).
   - **What happened when it did:** every transfer stalled. Only 37 KB or 129 KB of 1.3 MB
     arrived before 30 s with no data, though 1400-byte pings got through with no loss.
-  - **Two failed installs from the box, 2026-12-20, in Absorption** (cause unknown):
+  - **Installs from the box on 2026-12-20 nearly stopped the ESP32's network:** six failed,
+    and the seventh took ~14 minutes (cause unknown):
     - **14:41:53, unpaced:** the link had lost no pings for 90 minutes before. From 5 s
       after the upload began, every ping was lost. The PC gave up at 300 s, but data trickled
       on until the ESP32 restarted on the old firmware at 14:50:44.
     - **15:01:15, paced at 24 KB/s** (`esp32-ota.ps1 -LimitKBps 24`): pings died again within
-      5 s, and ~150 KB arrived before the ESP32 gave up and restarted at 15:02:52.
-    - **15:09:27, paced at 64 KB/s:** pings died 4 s in, ~460 KB arrived in 75 s, and the
-      ESP32 restarted at 15:10:46.
+      5 s, and curl handed over ~150 KB before the ESP32 gave up and restarted at 15:02:52.
+    - **15:09:27, paced at 64 KB/s:** pings died 4 s in, ~460 KB was handed over in 75 s, and
+      the ESP32 restarted at 15:10:46.
     - **15:54:07, up to 200 KB/s,** after 40 minutes without a lost ping: pings died 4–8 s in,
-      ~950 KB arrived before the PC stopped at 120 s, and the ESP32 restarted at 15:56:40.
-    - **The faster the start, the more arrived:** ~150, ~460 and ~950 KB at 24, 64 and
-      200 KB/s. So most of it came in the first seconds, and what stops it is tied to time,
-      not to the amount sent.
+      ~950 KB was handed over before the PC stopped at 120 s, and the ESP32 restarted at
+      15:56:40.
+    - **19:20:56, in Float, unpaced,** with pings every ~0.8 s: the last reply came at
+      19:20:54, and none from 19:20:55 until the ESP32 restarted at 19:22:41. The link had lost
+      no ping in the three hours before.
+    - **20:00:31, in Float, curl unpaced:** pings died ~5 s in. curl handed over the whole
+      image within its 120 s, but no reply came, and the ESP32 restarted at ~20:03:30, a
+      minute after curl stopped.
+    - **20:06:51, the same, and it worked:** a probe twice a second got HTTP 503
+      ("installing") at 0.6 and 1.2 s. From 3.2 s, nothing got through bar an occasional 503
+      or a ping of 0.5–1.7 s. But Windows went on sending after curl stopped at 120 s, the
+      ESP32 never went 30 s without data, and it had the whole image by ~20:20:40: about
+      1.5 KB/s. It wrote it to flash and restarted into it at ~20:20:42.
+    - **So the six probably failed only because the trickle stopped** before the image was in.
+    - **"Handed over" isn't "arrived":** curl counts the bytes Windows accepted, and Windows
+      kept sending after curl stopped, which is why the ESP32 restarted later. So these
+      figures are only upper bounds on what arrived.
+    - **The faster the start, the more was handed over:** ~150, ~460 and ~950 KB at 24, 64
+      and 200 KB/s. That hints that what stops it is tied to time, not to the amount sent, but
+      as upper bounds they can't show it.
     - **Between them:** the link was poor even without an upload (30% loss, replies up to
       1.7 s). Before the third attempt it was better (14 of 15 pings, median 82 ms).
     - **So it's systematic:** pings died 4–5 s after every start, at every pace. The clients
       don't flood the ESP32 when it refuses them during an install: the PC's event logger
       waits 10 s between tries and the CYD 5 s. Five installs on 12 Dec, one from the box in
       Bulk, all worked.
+    - **Not the charging current:** Float draws little, and the fifth attempt failed the same
+      way, within a second.
+    - **Perhaps the firmware doing the receiving:** every install that worked on 12 Dec was
+      received by an earlier build. But the build that received all seven today differs from
+      the one that received the 22:15 install fine only in `/charges.json`, which runs only on
+      request, so it's a weak suspect.
+    - **What would show it:** the ESP32's serial log during an install, on USB (COM3). The
+      new firmware has the same update handler, so expect the same until then.
     - **The safeguard worked:** nothing is written to flash until the whole image is in, so
-      each failure only cost a restart. The watching stopped for ~9, ~2, ~1.5 and ~2.5 minutes.
+      each failure only cost a restart. The watching stopped for ~9, ~2, ~1.5, ~2.5, ~2, ~3
+      and ~14 minutes.
 - **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
   that moment in `/ctek/snaps/`. Every 10 minutes a status line goes to `/ctek/status.jsonl`.
   So nothing is lost while WiFi is down, and the record outlives restarts (the in-memory
@@ -413,7 +441,7 @@ that evening.
     once. Any other change, such as a light flickering between lit and blinking, gets at most one
     a minute. Every change is still logged. On 2026-12-12 a flickering step 7 saved 557 pictures
     in 44 minutes before this limit.
-    - **Flicker between two states** (since 20 Dec, not installed yet): a change straight back
+    - **Flicker between two states** (since 20 Dec): a change straight back
       to the state before the last picture, within the minute, also gets at most one a minute.
       On 16 Dec the power light's flips between blinking and off saved 1,402 pictures in 80
       minutes (see [Reading the lights on the ESP32](#reading-the-lights-on-the-esp32)).
@@ -438,7 +466,7 @@ that evening.
   - **`green`:** scales green, in percent, after the rings are drawn. The CYD asks for 90, as
     `make_art.py --green` does for its pictures.
   - **Cost:** it copies one raw frame, as discovery does, so it answers 503 while discovery
-    runs. The C++ takes ~2 ms on the PC; on the ESP32 the serial log will give its time.
+    runs. The C++ takes ~2 ms on the PC; on the ESP32 only the serial log gives its time.
   - **Testing it on the PC:** `pwsh tools/test-panel.ps1 SNAPSHOT.jpg LAYOUT.json CODES
     OUT.png [--raw OUT.rgb565] [--green 90] [--flat]`. It builds `tools/panel-host-test.cpp`
     with MSVC, turns a JPEG snapshot back into a YUV422 frame, and runs `ctek_panel.cpp` on it.
@@ -579,13 +607,13 @@ The firmware written on 2026-12-11 reads the LEDs on the ESP32 from every raw fr
 times a second. Each LED is judged over the last 4 seconds (40 samples):
 - **On** if lit in at least 90% of samples.
 - **Off** if lit in at most 10%. A light reading blinking reads off only once it has been dark
-  for 12 s (`Reader::kBlinkHold`; since 20 Dec, not installed yet).
+  for 12 s (`Reader::kBlinkHold`; since 20 Dec).
 - **Blinking** if in between and it changed at least twice.
 
 So a change takes up to ~4 s to show, and ~12 s for a blink to end. A single bad frame never
 shows. The step is the highest step light that isn't off.
 
-**Slow blinks** (fixed 20 Dec, in the firmware built then, not installed yet):
+**Slow blinks** (fixed in the firmware installed on 20 Dec; not yet seen on the device):
 - **What happened:** on 16 Dec at 12:55 the charger lost its battery. At 12:56:52 it went into
   energy-save mode: the program lights went out and the power light flashed, as CTEK describe.
   The reading then flipped between power `blinking` and `off` 1,402 times by 14:17:19 (17 a
@@ -949,9 +977,15 @@ LEDs instead. The first two are pictured in [The display indoors](#the-display-i
     So the view shows both what the camera sees and what the ESP32 makes of it, and where it
     looks.
   - **When a picture fails:** the last one stays, and the bottom line says `No picture since
-    13:41` (or `No picture yet`) in orange. The firmware on the ESP32 until it's updated
-    answers 404, so for now the view stays black with `No picture yet`.
-  - **Tested on 20 Dec, without the new firmware:**
+    13:41` (or `No picture yet`) in orange. Firmware older than 2026-12-20 answers 404, so the
+    view stays black.
+  - **Its load on the box's link:** ~100 KB per picture, after every reading. With the link
+    at ~10 KB/s, as just after the install, a picture takes ~10 s and keeps the link busy.
+  - **Tested on the device, 20 Dec at 20:22:** tapped to the live view, the CYD drew the
+    camera's picture in 11.7 s and 9.9 s, with the WiFi driver's memory at ~33 KB. Drawn on
+    the PC from one fetched at 20:21, it showed steps 1–7, power, car and AGM lit and ringed,
+    the frame turned level. That fetch took 14.8 s (first byte at 3.8 s).
+  - **Tested earlier on 20 Dec, before the new firmware was in:**
     - **The picture, on the PC:** `tools/test-panel.ps1` on the 13:31 and 13:41 snapshots
       (Bulk), and on 12 Dec 21:11 (Float, step 7 lit). The rings land on the lit LEDs. Today
       the power LED's ring sits ~3 camera pixels right of its glow; it was centred on 12 Dec.
@@ -960,8 +994,6 @@ LEDs instead. The first two are pictured in [The display indoors](#the-display-i
       large allocation. The screen, read back with `screenshot.py`, matched.
     - **Memory:** with the new client running, the WiFi driver kept ~33 KB and free heap was
       ~50–54 KB in the zoomed view, as before.
-    - **Not yet tested:** the ESP32's side, and the transfer from the box. Both wait for the
-      firmware to be installed.
 - **How it works:**
   - **Polling:** `/status` every 5 s, with a 4 s timeout so a lossy link can't hang it.
   - **Stage times:** fetched at start and at each new stage. A failed fetch is retried after
