@@ -77,17 +77,22 @@ work.
   - **When to install:** in Float. The rule was never before this boot has logged a change with
     a time, since a restart drops the untimed changes of a boot with no timed line. Absorption's
     line now meets it, but the plan stays Float.
-  - **Three installs over WiFi failed, in Absorption, at the user's request** (README "How the
-    firmware works", "Updates over WiFi"). Each time pings died 4–5 s after the upload
+  - **Four installs over WiFi failed, in Absorption, at the user's request** (README "How the
+    firmware works", "Updates over WiFi"). Each time pings died 4–8 s after the upload
     started, and the ESP32 restarted on the old firmware.
     - **14:41:53, unpaced:** restarted at 14:50:44.
     - **15:01:15, at 24 KB/s:** ~150 KB arrived; restarted at 15:02:52.
     - **15:09:27, at 64 KB/s:** ~460 KB arrived; restarted at 15:10:46.
+    - **15:54:07, up to 200 KB/s,** after 40 min with no lost ping: ~950 KB arrived;
+      restarted at 15:56:40.
+    - **The faster the start, the more arrived:** what stops it is tied to time, not to the
+      amount sent.
     - **Still on the old firmware:** `/panel.rgb565` gives 404.
     - **Systematic, cause unknown:** every pace failed the same way, so it isn't just a poor
       link. The event logger (10 s between tries) and the CYD (5 s) don't flood it. Only the
       serial log would show it, which needs the ESP32 on COM3.
-    - **Leave 14:41:53–15:03 and 15:09:27–15:11 out of the ferrite verdict too.**
+    - **Leave 14:41:53–15:03, 15:09:27–15:11 and 15:54–15:57 out of the ferrite verdict
+      too.**
   - **Until then:** `/charges.json`'s current charge has only Absorption, `exact: false`
     (checked 14:36). Soft start and Bulk wait for the uptime fix.
 - **The CYD's third view, "live":** deployed ~14:01 (COM7). The camera's picture of the LEDs,
@@ -325,7 +330,7 @@ work.
 ## Next steps
 
 0. **Install the 20 Dec firmware in Float, then check the CYD's live view from end to end**
-   (see State, 20 Dec). Three attempts over WiFi in Absorption failed the same way, so another
+   (see State, 20 Dec). Four attempts over WiFi in Absorption failed the same way, so another
    is unlikely to work until the cause is found.
    - **The way forward:** the ESP32 on COM3. The serial log during a bench install shows why
      the link dies, and USB installs the firmware either way.

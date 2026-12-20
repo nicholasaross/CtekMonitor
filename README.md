@@ -391,6 +391,11 @@ that evening.
       5 s, and ~150 KB arrived before the ESP32 gave up and restarted at 15:02:52.
     - **15:09:27, paced at 64 KB/s:** pings died 4 s in, ~460 KB arrived in 75 s, and the
       ESP32 restarted at 15:10:46.
+    - **15:54:07, up to 200 KB/s,** after 40 minutes without a lost ping: pings died 4–8 s in,
+      ~950 KB arrived before the PC stopped at 120 s, and the ESP32 restarted at 15:56:40.
+    - **The faster the start, the more arrived:** ~150, ~460 and ~950 KB at 24, 64 and
+      200 KB/s. So most of it came in the first seconds, and what stops it is tied to time,
+      not to the amount sent.
     - **Between them:** the link was poor even without an upload (30% loss, replies up to
       1.7 s). Before the third attempt it was better (14 of 15 pings, median 82 ms).
     - **So it's systematic:** pings died 4–5 s after every start, at every pace. The clients
@@ -398,7 +403,7 @@ that evening.
       waits 10 s between tries and the CYD 5 s. Five installs on 12 Dec, one from the box in
       Bulk, all worked.
     - **The safeguard worked:** nothing is written to flash until the whole image is in, so
-      each failure only cost a restart. The watching stopped for ~9, ~2 and ~1.5 minutes.
+      each failure only cost a restart. The watching stopped for ~9, ~2, ~1.5 and ~2.5 minutes.
 - **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
   that moment in `/ctek/snaps/`. Every 10 minutes a status line goes to `/ctek/status.jsonl`.
   So nothing is lost while WiFi is down, and the record outlives restarts (the in-memory
