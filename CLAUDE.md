@@ -61,12 +61,56 @@ work.
   isn't logged.
 - **First 10 minutes of Bulk (13:11:41–13:21:41):** 179 of 179 pings, median 17 ms, max 499 ms.
   On 11 Dec, without ferrites, Bulk and early Absorption lost 64%.
-- **Fix built, not installed:** changes logged before the clock was set are now placed by their
-  uptime (README "The charges page"). Built 13:25 (1,318,492 bytes); tests pass.
-  - **When to install:** in Float, and never before this boot has logged a change with a time
-    (Absorption's at the latest). The update restarts the ESP32, and a restart drops the
-    untimed changes of a boot with no timed line, so Bulk's start would be lost for good.
-  - **Until then:** the live `/charges.json` gives `"current":null` (checked 13:26).
+- **Absorption (step 4) from 13:51:31,** in the card's log (checked 13:59), so this boot now
+  has a timed line.
+- **Firmware built, not installed** (rebuilt 14:34, 1,327,984 bytes). It has three changes:
+  - **The uptime fix:** changes logged before the clock was set are placed by their uptime
+    (README "The charges page"). Tests pass.
+  - **`/panel.rgb565`** for the CYD's live view (`ctek_panel.cpp`; README "How the firmware
+    works").
+  - **The slow-blink fix:** blinking holds until 12 s dark (`Reader::kBlinkHold`). A change
+    straight back to the state before the last picture, within a minute, gets no picture at
+    once. README "Reading the lights on the ESP32", "Slow blinks".
+  - **When to install:** in Float. The rule was never before this boot has logged a change with
+    a time, since a restart drops the untimed changes of a boot with no timed line. Absorption's
+    line now meets it, but the plan stays Float.
+  - **Three installs over WiFi failed, in Absorption, at the user's request** (README "How the
+    firmware works", "Updates over WiFi"). Each time pings died 4–5 s after the upload
+    started, and the ESP32 restarted on the old firmware.
+    - **14:41:53, unpaced:** restarted at 14:50:44.
+    - **15:01:15, at 24 KB/s:** ~150 KB arrived; restarted at 15:02:52.
+    - **15:09:27, at 64 KB/s:** ~460 KB arrived; restarted at 15:10:46.
+    - **Still on the old firmware:** `/panel.rgb565` gives 404.
+    - **Systematic, cause unknown:** every pace failed the same way, so it isn't just a poor
+      link. The event logger (10 s between tries) and the CYD (5 s) don't flood it. Only the
+      serial log would show it, which needs the ESP32 on COM3.
+    - **Leave 14:41:53–15:03 and 15:09:27–15:11 out of the ferrite verdict too.**
+  - **Until then:** `/charges.json`'s current charge has only Absorption, `exact: false`
+    (checked 14:36). Soft start and Bulk wait for the uptime fix.
+- **The CYD's third view, "live":** deployed ~14:01 (COM7). The camera's picture of the LEDs,
+  turned level, with the ESP32's rings and labels (README "The CYD display", "The live view").
+  - **Until the firmware is in:** the view is black, with `No picture yet`.
+  - **Tested:** the C++ on snapshots on the PC, the screen on the PC, and the board drawing from
+    a file (209 ms, screenshot matched). `wifi-mem` ~33 KB, heap ~50–54 KB, as before.
+  - **Seen in the pictures:** today the power LED's ring sits ~3 camera px right of its glow;
+    it was centred on 12 Dec.
+- **My `/snaps` request stalled the ESP32, 13:42–13:57:33.** The listing held the card's lock
+  for ~15 min (thousands of pictures).
+  - **What waited:** from 13:51:31, writing the change to Absorption stalled the capture task,
+    and the 10-minute status write stalled the main loop, so no new connections.
+  - **Pings:** 300–1100 ms with losses from 13:51:32. **Leave 13:51–13:58 out of the ferrite
+    verdict.**
+  - **Nothing was lost:** the change reached the log afterwards.
+- **Why there are thousands of pictures:** on 16 Dec the charger lost its battery (steps out
+  12:55:29) and went into energy-save mode (12:56:52): program lights out, power flashing.
+  - **What the reader did:** it read power as `blinking` and `off` by turns, 1,402 times by
+    14:17:19, each with a picture.
+  - **What the camera saw:** a flat frame, luma 28 everywhere (`/statuslog`), with the power
+    light a bright dot or absent. Each flash was lit for ~10% of the 4 s window, right at the
+    off/blinking boundary.
+  - **Fixed in the 14:34 build:** see above. `pwsh tools/test-leds.ps1 -Compare` simulates it:
+    the old reader flips 720–4,800 times an hour on slow flashes, the new one at most once.
+    Replayed over the log, the picture rule gives 81 pictures where there were 1,405.
 
 ## State on 2026-12-12 at ~22:10
 
@@ -277,6 +321,22 @@ work.
 
 ## Next steps
 
+0. **Install the 20 Dec firmware in Float, then check the CYD's live view from end to end**
+   (see State, 20 Dec). Three attempts over WiFi in Absorption failed the same way, so another
+   is unlikely to work until the cause is found.
+   - **The way forward:** the ESP32 on COM3. The serial log during a bench install shows why
+     the link dies, and USB installs the firmware either way.
+   - **The cost:** moving the ESP32 risks moving the camera, which would mean finding the
+     LEDs again.
+   - **The ESP32's side:** its serial log line for `/panel.rgb565` gives the drawing and sending
+     times. `render_screen.py --view live` fetches one.
+   - **The CYD's side:** tap to the live view. The serial log prints `picture in N ms`; take a
+     `screenshot.py`, and watch `wifi-mem`.
+   - **Then:** add a screenshot of it to README "The display indoors" (`docs/images/`).
+   - **The slow-blink fix on the device:** the next time the charger loses its battery, power
+     should read `blinking` steadily, and read `off` ~12 s after the flashing stops.
+   - **Also to fix:** `/snaps` shouldn't hold the card's lock for the whole listing, nor should
+     the main loop wait on the card. Until then, don't open it.
 1. **Judge the ferrites:** 12 Dec's log is done (see State), but its charge started from a full
    battery.
    - **Still to do:** log the first ~2 h of a charge from a flatter battery. Float can't show a
@@ -455,6 +515,8 @@ work.
   `tools/esp32-serial.py [--reset] SECONDS [COMMAND ...]` does this; `--reset` catches the
   start-up log.
 - **Windows `ping`:** reports success on "Destination host unreachable"; check for `TTL=`.
+- **Don't open the ESP32's `/snaps`:** with thousands of pictures, the listing holds the card's
+  lock for many minutes, and the ESP32 stops accepting connections (20 Dec; see State).
 - **Pi:**
   - **Before camera tests, `apt` or `daemon-reload`:** stop `pi-camera-stream` first, or the
     watchdog can reset the Pi (`docs/raspberry-pi.md` "Known issues").

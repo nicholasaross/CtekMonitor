@@ -14,6 +14,8 @@
     http://ctek-esp32:8000/live          web page with the live stream
     http://ctek-esp32:8000/stream.mjpg   raw MJPEG stream (VLC, Home Assistant, etc.)
     http://ctek-esp32:8000/snapshot.jpg  a fresh single frame as a JPEG
+    http://ctek-esp32:8000/panel.rgb565?w=320&h=159[&green=90][&level=0]
+                                         the LEDs alone, turned level and ringed, for the CYD display
 
   JPEGs are only encoded while a picture or stream is wanted; the LEDs are read from every raw
   frame (ctek_leds.cpp). Started as the counterpart of pi-camera-stream.py (same port, picture
@@ -49,6 +51,9 @@
 
 #include "ctek_charges.h"
 #include "ctek_leds.h"
+#include "ctek_panel.h"
+
+static_assert(ctek::kPanelLeds == ctek::kLeds, "ctek_panel.h and ctek_leds.h disagree on the number of LEDs");
 
 #if __has_include("secrets.h")
 #include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD and OTA_KEY; not in git
@@ -516,8 +521,12 @@ static void recordChange(char *out, size_t n) {
 // Pictures to the card: one at once for a change of step, power, error light or program, but at
 // most one a minute for other changes, such as a light flickering between lit and blinking. On
 // 2026-12-12 a flickering step 7 saved 557 pictures in 44 minutes. Every change is still logged.
+// A change straight back to the state before the last picture, within the minute, is flicker
+// too: on 2026-12-16 the power light read blinking and off by turns, and saved a picture at each
+// of 1,402 changes in 80 minutes (the reader holds a slow blink now; see Reader::kBlinkHold).
 static const uint32_t PICTURE_MIN_GAP_MS = 60000;
 static char lastPictureKey[ctek::kLeds + 4] = "";
+static char previousPictureKey[ctek::kLeds + 4] = "";   // the one before lastPictureKey
 static uint32_t lastPictureMs = 0;
 
 static bool pictureWanted(const ctek::Reading &r) {   // ledMutex held
@@ -529,8 +538,12 @@ static bool pictureWanted(const ctek::Reading &r) {   // ledMutex held
   }
   snprintf(key + ctek::kLeds, 4, "%d", r.step);
   const uint32_t now = millis();
-  if (strcmp(key, lastPictureKey) == 0 && lastPictureMs && now - lastPictureMs < PICTURE_MIN_GAP_MS) return false;
-  strlcpy(lastPictureKey, key, sizeof lastPictureKey);
+  const bool same = strcmp(key, lastPictureKey) == 0, back = strcmp(key, previousPictureKey) == 0;
+  if ((same || back) && lastPictureMs && now - lastPictureMs < PICTURE_MIN_GAP_MS) return false;
+  if (!same) {
+    strlcpy(previousPictureKey, lastPictureKey, sizeof previousPictureKey);
+    strlcpy(lastPictureKey, key, sizeof lastPictureKey);
+  }
   lastPictureMs = now;
   return true;
 }
@@ -877,6 +890,7 @@ static bool writeAll(WiFiClient &c, const void *data, size_t len) {
 static const char *reasonPhrase(int code) {
   switch (code) {
     case 200: return "OK";
+    case 400: return "Bad Request";
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
@@ -1581,6 +1595,67 @@ static void handleSnapshot(WiFiClient &c, const String &ip) {
   }
 }
 
+// The LEDs alone, for the CYD display's third view (ctek_panel.cpp): w x h big-endian RGB565 from
+// the next raw frame, turned so steps 1-8 lie level (level=0: not turned), with a ring on each LED
+// as the reader sees it. green scales the green channel, in percent, for the CYD's TFT. The CYD has
+// no PSRAM and no JPEG decoder, so it gets pixels it can send straight to its screen.
+static void handlePanel(WiFiClient &c, const Request &req, const String &ip) {
+  const String w = queryParam(req.query, "w"), h = queryParam(req.query, "h"), g = queryParam(req.query, "green");
+  ctek::PanelView v;
+  v.width = w.length() ? w.toInt() : 320;
+  v.height = h.length() ? h.toInt() : 160;
+  v.greenPct = g.length() ? g.toInt() : 100;
+  v.level = queryParam(req.query, "level") != "0";
+  if (v.width < 16 || v.width > 640 || v.height < 16 || v.height > 480 || v.greenPct < 50 || v.greenPct > 150) {
+    sendError(c, 400, "w 16-640, h 16-480, green 50-150");
+    return;
+  }
+  if (!encodeOnEsp32) {
+    sendError(c, 501, "Needs a sensor that sends raw frames");
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    const ctek::Layout &l = ledReader.layout();
+    std::copy(l.x, l.x + ctek::kLeds, v.x);
+    std::copy(l.y, l.y + ctek::kLeds, v.y);
+    v.pitch = l.pitch;
+    ledReader.reading().ledCodes(v.codes);
+  }
+  const size_t len = (size_t)v.width * v.height * 2;
+  std::unique_ptr<uint8_t, decltype(&heap_caps_free)> out(
+      static_cast<uint8_t *>(heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), heap_caps_free);
+  int64_t renderUs;
+  {
+    // rawCopy is discovery's: wait for neither it nor the frame while it runs.
+    std::unique_lock<std::mutex> busy(calibrateMutex, std::try_to_lock);
+    if (!busy.owns_lock()) {
+      sendError(c, 503, "LED discovery is running");
+      return;
+    }
+    if (!out || !grabRawFrame()) {
+      sendError(c, 503, "No frame from the camera (or out of memory)");
+      LOG("%s GET /panel.rgb565 503", ip.c_str());
+      return;
+    }
+    v.yuv = rawCopy;
+    v.frameWidth = frameWidth;
+    v.frameHeight = frameHeight;
+    const int64_t t0 = esp_timer_get_time();
+    const bool ok = ctek::renderPanel(v, out.get());
+    renderUs = esp_timer_get_time() - t0;
+    if (!ok) {
+      sendError(c, 500, "The layout makes no picture");
+      return;
+    }
+  }
+  const uint32_t t1 = millis();
+  const bool sent = sendResponse(c, 200, "application/octet-stream", out.get(), len);
+  LOG("%s GET /panel.rgb565 %dx%d, turned %.1f deg, scale %.2f, drawn in %u ms, %s in %u ms", ip.c_str(), v.width,
+      v.height, v.angleDeg, v.scale, (unsigned)(renderUs / 1000), sent ? "sent" : "not all sent",
+      (unsigned)(millis() - t1));
+}
+
 static void handleConnection(WiFiClient &c) {
   Request req;
   if (!readRequest(c, req)) return;
@@ -1623,6 +1698,8 @@ static void handleConnection(WiFiClient &c) {
     serveSdFile(c, String(SNAPS_DIR) + "/" + path.substring(7), "image/jpeg");
   } else if (path == "/snapshot.jpg") {
     handleSnapshot(c, ip);
+  } else if (path == "/panel.rgb565") {
+    handlePanel(c, req, ip);
   } else if (path == "/stream.mjpg") {
     streamTo(c, ip);
   } else {

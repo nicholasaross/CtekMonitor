@@ -5,8 +5,9 @@ ctek_board.py on CPython against a stand-in display that keeps every pixel sent 
 them as a PNG. MicroPython's framebuf, uctypes, micropython.const and ticks are replaced by small
 CPython versions here; the board's files and RailInfo's shared ones are used unchanged.
 
-    python -I cyd-display/tools/render_screen.py OUT.png [--view zoom|whole] [--scale 2]
+    python -I cyd-display/tools/render_screen.py OUT.png [--view zoom|whole|live] [--scale 2]
         [--esp http://ctek-esp32:8000] [--at 2026-12-12T19:59:20 [--log FILE]] [--rssi -72]
+        [--panel FILE.rgb565]
 
 Live (the default): /status, then /charges.json (or /history if that has nothing that agrees
 with /status) from the ESP32, as the CYD reads them.
@@ -15,6 +16,10 @@ with /status) from the ESP32, as the CYD reads them.
 the last of them for /status. The log has no WiFi strength, so give it with --rssi. That's how
 the CYD found stage times until 13 Dec; since then it takes them from /charges.json, which
 also leaves out a step lit for under 15 s before the next (step 6 just before Float).
+
+--view live: the camera's picture of the LEDs comes from the ESP32's /panel.rgb565, as the CYD
+asks for it (now, even with --at), or from --panel FILE, one saved earlier or made from a
+snapshot by tools/test-panel.ps1 --raw.
 
 The PNG holds the RGB565 values the CYD sends. The panel itself shows green more strongly
 (make_art.py's --green), so the colours differ a little from the real screen.
@@ -176,7 +181,8 @@ def at(esp, when, log_file, rssi):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("out")
-    ap.add_argument("--view", choices=("zoom", "whole"), default="zoom")
+    ap.add_argument("--view", choices=("zoom", "whole", "live"), default="zoom")
+    ap.add_argument("--panel", help="with --view live: the picture as a file, not from the ESP32")
     ap.add_argument("--esp", default="http://ctek-esp32:8000")
     ap.add_argument("--at", help="a time on the ESP32's clock, e.g. 2026-12-12T19:59:20")
     ap.add_argument("--log", help="the card's log as a file, instead of the ESP32's /log")
@@ -219,6 +225,14 @@ def main():
             board.stages.end_history()
             print("stages from history:", board.stages.list)
         board.redraw_text()
+    if board.live_view():
+        if args.panel:
+            with open(args.panel, "rb") as f:
+                board.live_picture(f)
+        else:
+            url = args.esp + "/panel.rgb565?w=%d&h=%d&green=90" % (screen.width, ctek_board.LIVE_H)
+            with urllib.request.urlopen(url, timeout=30) as r:
+                board.live_picture(r)
     screen.png(args.out, args.scale)
     print("saved", args.out)
 

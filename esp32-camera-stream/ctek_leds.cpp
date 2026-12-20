@@ -412,6 +412,7 @@ int Layout::thresholdFor(int led) const {
 void Reader::setLayout(const Layout &l) {
   layout_ = l;
   for (auto &h : history_) h = 0;
+  for (auto &d : dark_) d = kBlinkHold;    // nothing seen yet: no blink to hold
   samples_ = 0;
   reading_.valid = false;
 }
@@ -426,11 +427,14 @@ bool Reader::sample(const Yuv422 &f) {
     const bool lit = peak >= layout_.thresholdFor(i) && peak >= next.background + 80;
     next.peaks[i] = peak;
     history_[i] = (history_[i] << 1) | (lit ? 1 : 0);
+    dark_[i] = lit ? 0 : (uint16_t)std::min(dark_[i] + 1, (int)kBlinkHold);
     const uint64_t h = history_[i] & mask;
     const int ones = __builtin_popcountll(h);
     const int changes = samples_ > 1 ? __builtin_popcountll((h ^ (h >> 1)) & (mask >> 1)) : 0;
     if (ones * 10 >= samples_ * 9) next.leds[i] = kOn;
-    else if (ones * 10 <= samples_) next.leds[i] = kOff;
+    else if (reading_.leds[i] == kBlinking) {
+      if (dark_[i] >= kBlinkHold) next.leds[i] = kOff;   // else still blinking: see kBlinkHold
+    } else if (ones * 10 <= samples_) next.leds[i] = kOff;
     else if (changes >= 2) next.leds[i] = kBlinking;
     // otherwise mid-change: keep the previous state until the window settles
   }

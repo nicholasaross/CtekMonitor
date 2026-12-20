@@ -2,6 +2,10 @@
 #
 # Part of ctek_client.py (see there), split out to keep each module small enough to compile on
 # the board without starving the WiFi driver of memory.
+#
+# Views: "zoom" and "whole" draw CTEK's photo with each LED drawn lit or off. "live" shows the
+# ESP32 camera's own picture of the LEDs instead (its /panel.rgb565), turned so steps 1-8 lie
+# level and ringed where the ESP32 reads each LED: drawn as it arrives, by live_picture().
 
 import time
 
@@ -37,8 +41,9 @@ class _Font:
 
 
 FONT = _Font()
-VIEW_ORDER = ("zoom", "whole")       # the first is shown at start
-SMALL_LINES = {"zoom": 2, "whole": 4}
+VIEW_ORDER = ("zoom", "whole", "live")   # the first is shown at start
+SMALL_LINES = {"zoom": 2, "whole": 4, "live": 2}
+LIVE_H = 159             # the live picture's height: the zoomed view's, so the text sits the same
 BIG_SCALE = 2
 BIG_W = 122              # the big line's source width: 244 px on screen, "1 Desulphation"
 WIFI_W = 76              # the WiFi strength's strip, right of the big line: "-100 dBm"
@@ -137,6 +142,8 @@ class Board:
         self.last_ok = None       # ticks_ms of the last good reply
         self.failed = False       # has a request failed since then?
         self.note = None          # a message for the bottom line (WiFi), or None
+        self.pic_failed = False   # did the live view's last picture fail?
+        self.pic_at = ""          # the reading's time when the last one arrived
         self._drawn = [False] * N_LEDS
         self._phase = True        # blinking LEDs are lit while True
         self._next_blink = time.ticks_ms()
@@ -206,7 +213,16 @@ class Board:
     def _art(self):
         return ctek_art.VIEWS[VIEW_ORDER[self.view]]
 
+    def live_view(self):
+        return VIEW_ORDER[self.view] == "live"
+
+    def _pic_h(self):
+        return LIVE_H if self.live_view() else self._art()[3]
+
     def _picture(self):
+        if self.live_view():          # black until the camera's picture arrives
+            self.d.fill_rectangle(0, 0, self.d.width, LIVE_H, BG)
+            return
         base, leds, w, h, _ = self._art()
         rows = len(self._buf) // (w * 2)
         mv = memoryview(self._buf)
@@ -232,6 +248,8 @@ class Board:
         self._drawn[i] = lit
 
     def _leds(self):
+        if self.live_view():          # the camera's picture has its own rings
+            return
         codes = self.data.get("leds", "") if self.data else ""
         if len(codes) != N_LEDS:
             codes = "0" * N_LEDS
@@ -245,7 +263,7 @@ class Board:
 
     def _layout(self):
         """Where the text goes under the picture: (big line's y, [each small line's y])."""
-        pic_h = self._art()[3]
+        pic_h = self._pic_h()
         big_y = pic_h + 3
         y = big_y + self.small.height * BIG_SCALE + 3
         n = SMALL_LINES[VIEW_ORDER[self.view]]
@@ -269,6 +287,8 @@ class Board:
             if last:
                 return "No reply since " + last[:5], RED
             return "No reply for " + _ago(time.ticks_diff(time.ticks_ms(), self.last_ok)), RED
+        if self.live_view() and self.pic_failed:
+            return ("No picture since " + self.pic_at[:5]) if self.pic_at else "No picture yet", ORANGE
         return ("Updated " + last) if last else "Updated", GREY
 
     def _big_line(self):
@@ -329,7 +349,7 @@ class Board:
         status = self._status_line()
         program = _program(d.get("mode")) if valid else ""
         error = d.get("error", "off") if d else "off"
-        if VIEW_ORDER[self.view] == "zoom":
+        if VIEW_ORDER[self.view] != "whole":      # zoom and live: two lines
             top = ("Error light " + error, RED) if error != "off" else (program, WHITE)
             return [([top], rows[0]), ([status], rows[1])], edges
         since = _clock(d.get("since"), 5) if d else ""
@@ -394,7 +414,7 @@ class Board:
 
     def repaint(self):
         """Draws the whole screen: the picture, the LEDs and the text."""
-        pic_h = self._art()[3]
+        pic_h = self._pic_h()
         self.d.fill_rectangle(0, pic_h, self.d.width, self.d.height - pic_h, BG)
         self._cache = {}
         self._picture()
@@ -416,6 +436,33 @@ class Board:
         self._text()
 
     def redraw_text(self):
+        self._text()
+
+    def live_picture(self, stream):
+        """Draws the camera's picture of the LEDs as it arrives from `stream` (anything with
+        readinto): the screen's width by LIVE_H, big-endian RGB565, row by row. It's ~100 KB, so
+        it goes through the one buffer a band of rows at a time; cut short, the rows sent stay."""
+        w = self.d.width
+        band = len(self._buf) // (w * 2)
+        mv = memoryview(self._buf)
+        y = 0
+        while y < LIVE_H:
+            rows = min(band, LIVE_H - y)
+            n = w * rows * 2
+            got = 0
+            while got < n:
+                k = stream.readinto(mv[got:n])
+                if not k:
+                    raise OSError("picture cut short at row %d" % (y + got // (w * 2)))
+                got += k
+            self.d.block(0, y, w - 1, y + rows - 1, mv[:n])
+            y += rows
+        self.pic_failed = False
+        self.pic_at = _clock(self.data.get("time")) if self.data else ""
+        self._text()
+
+    def picture_failed(self):
+        self.pic_failed = True
         self._text()
 
     def no_reply(self):

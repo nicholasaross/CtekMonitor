@@ -69,7 +69,8 @@ afternoon.
 | ![The CYD's zoomed view, photographed](docs/images/cyd-zoom-photo.jpg) | ![The CYD's whole view, photographed](docs/images/cyd-whole-photo.jpg) |
 
 A CYD (a cheap ESP32 board with a 2.8" screen) asks the ESP32 for the reading every 5 s and
-draws the charger with its LEDs as read. A tap switches between the two views.
+draws the charger with its LEDs as read. A tap switches between the two views pictured here,
+and a third: the camera's own picture of the LEDs, ringed where the ESP32 reads each one.
 - **Below the picture:** the step and stage, the ESP32's WiFi strength, the program, and when
   each stage of this charge began.
 - **The top row** is screenshots, read back from the CYD's display memory over USB
@@ -100,7 +101,7 @@ Listings change, so check a listing against these notes before buying. The Raspb
 | File | Runs on | Purpose |
 |---|---|---|
 | `esp32-camera-stream/` | the ESP32-S3 | Arduino firmware: reads the LEDs from every frame, serves the pages, JSON and stream, logs to the microSD card, installs updates over WiFi |
-| `cyd-display/` | the CYD | MicroPython client showing the charger's picture with its LEDs as the ESP32 reads them |
+| `cyd-display/` | the CYD | MicroPython client showing the charger's picture with its LEDs as the ESP32 reads them, or the camera's own picture of the LEDs |
 | `cyd-display/tools/make_art.py` | the PC | Makes the CYD's pictures from CTEK's photo |
 | `cyd-display/tools/screenshot.py` | the PC, with the CYD on USB | Reads the CYD's screen back from its display memory, as a PNG |
 | `cyd-display/tools/render_screen.py` | the PC | Draws the CYD's screen as a PNG with the CYD's own code, without the board |
@@ -110,6 +111,8 @@ Listings change, so check a listing against these notes before buying. The Raspb
 | `tools/ctek-leds.ps1` | the PC (PowerShell 7) | Reads the LEDs from the ESP32's snapshots; the PC's copy of discovery |
 | `tools/ctek-mxs5-layout.json` | (read by `ctek-leds.ps1`) | Where each LED appears in the ESP32's picture, and the thresholds |
 | `tools/test-charges.js`, `tools/charges-host-test.cpp` | the PC | Test the charges page's code, and `ctek_charges.cpp` against it |
+| `tools/test-panel.ps1`, `tools/panel-host-test.cpp` | the PC | Run `ctek_panel.cpp` (the CYD's live picture) on a JPEG snapshot |
+| `tools/test-leds.ps1`, `tools/leds-host-test.cpp`, `tools/host/` | the PC | Run the LED reader (`ctek_leds.cpp`) on made-up blinking lights; `-Compare` runs git's copy too. `host/` stands in for the two Arduino headers it uses |
 | `docs/raspberry-pi.md` | | The Raspberry Pi camera, and how it compared with the ESP32 |
 | `docs/images/` | | The pictures in these pages |
 | `pi-camera-stream.py`, `pi-camera-stream.service`, `compare.html`, and in `tools/`: `measure-stream.py`, `latency-clock.py`, `record-latency.py`, `nm-netplan-to-keyfile.sh` | the Pi, or the PC | The Pi's stream and the comparison's tools: see [docs/raspberry-pi.md](docs/raspberry-pi.md#files) |
@@ -149,6 +152,11 @@ Since 2026-12-11 the ESP32 watches the charger's LEDs, which can't otherwise be 
 | Motorcycle, car, AGM, RECOND, a row below | The charging program. Seen so far: car and AGM lit together, the AGM program |
 | Green, left of the mode row | Power |
 | Red, left of the step row | Error |
+
+**Energy-save mode:** without a battery for about 2 minutes, the charger goes into energy-save
+mode. The program lights go out and the power light flashes (CTEK's
+[MXS troubleshooting](https://www.ctek.com/support/troubleshooting/consumer/mxs-series)). Seen on
+16 Dec: the steps went out at 12:55:29, and the flashing began at 12:56:52.
 
 Seen on 2026-12-11: before the charger was connected to the car, only the power light was lit.
 Once it was charging, the car and AGM lights came on, and the step lights went from 3 (Bulk) to
@@ -296,10 +304,21 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/update?key=… | POST a firmware `.bin` to install it over WiFi (`tools/esp32-ota.ps1`) |
 | http://ctek-esp32:8000/log | Every change ever recorded, from the microSD card (one JSON object per line) |
 | http://ctek-esp32:8000/statuslog | A status line every 10 minutes from the card (reading, WiFi signal, memory) |
-| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>` |
+| http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>`. **Slow with thousands of pictures, and it blocks the ESP32 meanwhile:** see below |
 | http://ctek-esp32:8000/live | Web page with the live stream |
 | http://ctek-esp32:8000/stream.mjpg | Raw MJPEG stream (VLC, Home Assistant, etc.) |
 | http://ctek-esp32:8000/snapshot.jpg | A fresh single frame as a JPEG |
+| http://ctek-esp32:8000/panel.rgb565?w=320&h=159&green=90 | The LEDs alone, for the CYD display's live view: cropped, turned level, ringed as read, as raw RGB565 (see [How the firmware works](#how-the-firmware-works)). Built on 2026-12-20, not installed yet |
+
+**`/snaps` holds the card's lock while it lists, and the ESP32 stops answering meanwhile.**
+- **What happened:** on 2026-12-20 a `/snaps` request at ~13:42 ran for ~15 minutes. The card
+  had thousands of pictures (32 MB used, ~6 KB each at the fixed exposure).
+- **What waited for the card:** at 13:51:31 the capture task, writing the change to Absorption
+  to the card's log, stopped reading the LEDs. The main loop, writing its 10-minute status
+  line, stopped accepting connections. Pings went from ~20 ms to 300–1100 ms, with losses.
+- **What it cost:** nothing was lost. The change reached the card's log once the listing
+  ended, at 13:57:33.
+- **Until it's fixed:** don't open `/snaps`. Single pictures at `/snaps/<name>` are fine.
 
 The charger page and the JSON endpoints came with the firmware written on 2026-12-11. It was
 installed by USB on 2026-12-12, and every update since has gone over WiFi, the last at 22:13
@@ -353,6 +372,22 @@ that evening.
     and network buffers (`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`).
   - **What happened when it did:** every transfer stalled. Only 37 KB or 129 KB of 1.3 MB
     arrived before 30 s with no data, though 1400-byte pings got through with no loss.
+  - **Two failed installs from the box, 2026-12-20, in Absorption** (cause unknown):
+    - **14:41:53, unpaced:** the link had lost no pings for 90 minutes before. From 5 s
+      after the upload began, every ping was lost. The PC gave up at 300 s, but data trickled
+      on until the ESP32 restarted on the old firmware at 14:50:44.
+    - **15:01:15, paced at 24 KB/s** (`esp32-ota.ps1 -LimitKBps 24`): pings died again within
+      5 s, and ~150 KB arrived before the ESP32 gave up and restarted at 15:02:52.
+    - **15:09:27, paced at 64 KB/s:** pings died 4 s in, ~460 KB arrived in 75 s, and the
+      ESP32 restarted at 15:10:46.
+    - **Between them:** the link was poor even without an upload (30% loss, replies up to
+      1.7 s). Before the third attempt it was better (14 of 15 pings, median 82 ms).
+    - **So it's systematic:** pings died 4–5 s after every start, at every pace. The clients
+      don't flood the ESP32 when it refuses them during an install: the PC's event logger
+      waits 10 s between tries and the CYD 5 s. Five installs on 12 Dec, one from the box in
+      Bulk, all worked.
+    - **The safeguard worked:** nothing is written to flash until the whole image is in, so
+      each failure only cost a restart. The watching stopped for ~9, ~2 and ~1.5 minutes.
 - **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
   that moment in `/ctek/snaps/`. Every 10 minutes a status line goes to `/ctek/status.jsonl`.
   So nothing is lost while WiFi is down, and the record outlives restarts (the in-memory
@@ -362,11 +397,36 @@ that evening.
     once. Any other change, such as a light flickering between lit and blinking, gets at most one
     a minute. Every change is still logged. On 2026-12-12 a flickering step 7 saved 557 pictures
     in 44 minutes before this limit.
+    - **Flicker between two states** (since 20 Dec, not installed yet): a change straight back
+      to the state before the last picture, within the minute, also gets at most one a minute.
+      On 16 Dec the power light's flips between blinking and off saved 1,402 pictures in 80
+      minutes (see [Reading the lights on the ESP32](#reading-the-lights-on-the-esp32)).
   - **Picture names:** date and time, or `up<seconds since start>` until the clock is set.
   - **When the name is taken:** `-2`, `-3` and so on are added. That happens with two changes in
     one second, or with the `up` names after a reset that clears the clock.
   - **Clock after a reset:** a reset by the EN pin or USB clears it; a software restart, such as
     after an update, keeps it.
+- **The LEDs alone, for the CYD** (`/panel.rgb565`, `ctek_panel.cpp`): the CYD has no PSRAM and
+  no JPEG decoder, so the ESP32 makes the picture it shows, at the size it shows it, as
+  big-endian RGB565 it can send straight to its screen.
+  - **What's in it:** the part of the next raw frame around the 14 LEDs. Margins are 0.8 LED
+    spacings, and 1.45 below, for the labels.
+  - **Turned level:** the frame is turned so steps 1–8 lie level, by the slope from step 1 to
+    step 8 in the layout: −8.9° on 20 Dec. Each output pixel is looked up in the frame and
+    interpolated between its four neighbours, so turning costs nothing beyond the cropping and
+    scaling. `level=0` leaves it unturned.
+  - **Scaled to fit:** for 320×159 on 20 Dec, scale 1.86, so the LEDs are 22.9 px apart.
+  - **The rings:** as on the charger page. Lit is a solid ring in the LED's colour, blinking a
+    dashed one, and off a thin dashed grey one. Each LED's label (`E`, `P`, `1`–`8`, `M`, `C`,
+    `A`, `R`) is below, in a 5×7 font with a black outline.
+  - **`green`:** scales green, in percent, after the rings are drawn. The CYD asks for 90, as
+    `make_art.py --green` does for its pictures.
+  - **Cost:** it copies one raw frame, as discovery does, so it answers 503 while discovery
+    runs. The C++ takes ~2 ms on the PC; on the ESP32 the serial log will give its time.
+  - **Testing it on the PC:** `pwsh tools/test-panel.ps1 SNAPSHOT.jpg LAYOUT.json CODES
+    OUT.png [--raw OUT.rgb565] [--green 90] [--flat]`. It builds `tools/panel-host-test.cpp`
+    with MSVC, turns a JPEG snapshot back into a YUV422 frame, and runs `ctek_panel.cpp` on it.
+    LAYOUT.json is `/layout`; CODES is `/status`'s `leds`.
 - **Clock:** set from `pool.ntp.org` once WiFi is up, in UK time, for the timestamps in the
   readings. Until then readings carry only the uptime.
 - **It recovers by restarting:** if WiFi stays down for 2 minutes, or 20 captures in a row fail.
@@ -502,11 +562,38 @@ and is now kept for checking pictures and testing discovery.
 The firmware written on 2026-12-11 reads the LEDs on the ESP32 from every raw frame, about 10
 times a second. Each LED is judged over the last 4 seconds (40 samples):
 - **On** if lit in at least 90% of samples.
-- **Off** if lit in at most 10%.
+- **Off** if lit in at most 10%. A light reading blinking reads off only once it has been dark
+  for 12 s (`Reader::kBlinkHold`; since 20 Dec, not installed yet).
 - **Blinking** if in between and it changed at least twice.
 
-So a change takes up to ~4 s to show, and a single bad frame never does. The step is the
-highest step light that isn't off.
+So a change takes up to ~4 s to show, and ~12 s for a blink to end. A single bad frame never
+shows. The step is the highest step light that isn't off.
+
+**Slow blinks** (fixed 20 Dec, in the firmware built then, not installed yet):
+- **What happened:** on 16 Dec at 12:55 the charger lost its battery. At 12:56:52 it went into
+  energy-save mode: the program lights went out and the power light flashed, as CTEK describe.
+  The reading then flipped between power `blinking` and `off` 1,402 times by 14:17:19 (17 a
+  minute), and each flip saved a picture.
+- **What the camera saw:** a flat frame. Every position read luma 28, against 11 when the
+  charger's lights are on, with the power light either a bright dot or absent.
+- **Why it flipped:** the flash was lit for about 10% of each 4 s window. A window holding 5
+  lit frames read blinking; one holding 4 read off.
+- **The fix:** blinking now holds until the light has been dark for 12 s. Entering blinking is
+  unchanged, so stray frames don't count for more than before.
+- **Tested on the PC** (`pwsh tools/test-leds.ps1 -Compare`, which runs git's copy of the
+  reader and the working tree's on the same made-up frames):
+  - **Slow flashes:** every 1–10 s, lit 0.1–1 s. The old reader flipped 720–4,800 times an
+    hour wherever it flipped; the new one changes at most once, then holds.
+  - **Flashes too short to count:** under 5 lit frames in any 4 s, such as 0.2 s every 2.5 s.
+    These still read off, as before, but now steadily.
+  - **Unchanged:** a steady Float reading, a 1 Hz blink, step 8 lit 0.5 s every 2 s, and the
+    time for on and off to show.
+  - **Stray single frames:** none counted at one every 10 or 30 s. At one every 3 s, 29 changes
+    an hour where there were 76.
+  - **Slower to show:** a blink that stops reads off ~12 s later, not ~3 s.
+- **Pictures:** a change straight back to the state before the last picture, within a minute,
+  now counts as flicker, so at most one picture a minute. Replayed over the 12–16 Dec log, that
+  gives 81 pictures where there were 1,405.
 
 - **Data:** `/status`, `/events` (live) and `/history`, from a few hundred bytes per change.
   Over this link that's far more reliable than pictures.
@@ -792,8 +879,8 @@ gives every light's state and peak brightness.
 
 A CYD (ESP32-2432S028: an original ESP32 with no PSRAM, a 2.8" 320×240 colour screen and
 touch) shows the charger indoors. It draws CTEK's picture of the MXS 5.0, with each LED lit,
-off or blinking as `/status` reports it. Both views are pictured in
-[The display indoors](#the-display-indoors).
+off or blinking as `/status` reports it. A third view shows the camera's own picture of the
+LEDs instead. The first two are pictured in [The display indoors](#the-display-indoors).
 
 - **The board:** the second of RailInfo's two landscape CYDs.
   - **Identity:** MAC 28:05:a5:2e:f3:30, MicroPython 1.27.0, ILI9342 panel. Its CH340 was on
@@ -801,8 +888,12 @@ off or blinking as `/status` reports it. Both views are pictured in
   - **Shared with RailInfo:** the display driver, `boards.py` and the font are RailInfo's
     (`D:\Projects\RailInfo\clients\cyd`), unchanged, so both clients can live on the board.
 - **The screen:**
-  - **Two views:** zoomed on the lights (picture 320×159), and the whole charger (320×119, the
-    white background turned black). BOOT or a tap switches between them.
+  - **Three views:** BOOT or a tap moves on to the next.
+    - **Zoomed on the lights** (picture 320×159), shown at start.
+    - **The whole charger** (320×119, the white background turned black).
+    - **Live** (320×159): the camera's picture of the LEDs and nothing else, turned so steps
+      1–8 lie level, with the ESP32's rings and labels (see "The live view" below). The text
+      below is the zoomed view's.
   - **The LEDs:**
     - **Steps:** lit ones are orange or green with a glow. Unlit ones are a dark disc with
       their white ring and number.
@@ -831,6 +922,30 @@ off or blinking as `/status` reports it. Both views are pictured in
       then `Updated`. `Error` appears in red beside Power only while the error light is lit.
   - **When the box doesn't answer:** the last reading stays. After 15 s the bottom line turns
     red: `No reply since 18:05`. The WiFi strength disappears until a reply.
+- **The live view:**
+  - **The picture:** `/panel.rgb565?w=320&h=159&green=90`, made on the ESP32 (see
+    [How the firmware works](#how-the-firmware-works)). It's fetched after each reading while
+    the view is shown, so every ~5 s, with a 10 s timeout.
+  - **Drawn as it arrives:** at ~100 KB it's far too big for memory, so it goes from the socket
+    to the screen through the screen's one 12 KB buffer, 19 rows at a time. Cut short, the rows
+    already drawn stay.
+  - **The rings:** lit is solid in the LED's colour, blinking dashed in it, off thin and grey.
+    So the view shows both what the camera sees and what the ESP32 makes of it, and where it
+    looks.
+  - **When a picture fails:** the last one stays, and the bottom line says `No picture since
+    13:41` (or `No picture yet`) in orange. The firmware on the ESP32 until it's updated
+    answers 404, so for now the view stays black with `No picture yet`.
+  - **Tested on 20 Dec, without the new firmware:**
+    - **The picture, on the PC:** `tools/test-panel.ps1` on the 13:31 and 13:41 snapshots
+      (Bulk), and on 12 Dec 21:11 (Float, step 7 lit). The rings land on the lit LEDs. Today
+      the power LED's ring sits ~3 camera pixels right of its glow; it was centred on 12 Dec.
+    - **The screen, on the PC:** `render_screen.py --view live --panel FILE`.
+    - **On the board:** the CYD drew a picture from a file on its flash in 209 ms, with no
+      large allocation. The screen, read back with `screenshot.py`, matched.
+    - **Memory:** with the new client running, the WiFi driver kept ~33 KB and free heap was
+      ~50–54 KB in the zoomed view, as before.
+    - **Not yet tested:** the ESP32's side, and the transfer from the box. Both wait for the
+      firmware to be installed.
 - **How it works:**
   - **Polling:** `/status` every 5 s, with a 4 s timeout so a lossy link can't hang it.
   - **Stage times:** fetched at start and at each new stage. A failed fetch is retried after
@@ -927,6 +1042,8 @@ off or blinking as `/status` reports it. Both views are pictured in
     - **At a past moment,** from the card's log: the changes since the ESP32 last started stand
       in for `/history`. The log has no WiFi strength, so give it, e.g.
       `--at 2026-12-12T19:58:59 --rssi -71`.
+    - **The live view:** `--view live` fetches the picture from `/panel.rgb565` now, even with
+      `--at`. `--panel FILE` takes it from a file instead, such as `test-panel.ps1 --raw`'s.
   - **Checked on 13 Dec:** for the moments of the photos in
     [The display indoors](#the-display-indoors) (`--at 2026-12-12T19:58:59 --rssi -71`, and
     `--view whole` or `--draw whole` with `--at 2026-12-12T19:59:20 --rssi -72`):

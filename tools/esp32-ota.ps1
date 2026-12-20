@@ -15,13 +15,20 @@
   pwsh tools/esp32-ota.ps1
 .EXAMPLE
   pwsh tools/esp32-ota.ps1 -NoBuild -Target 192.168.1.229
+.EXAMPLE
+  pwsh tools/esp32-ota.ps1 -NoBuild -LimitKBps 24
+
+  -LimitKBps sends no faster than that, with Windows' curl.exe. On 2026-12-20, in Absorption,
+  an unpaced upload stopped the box's link dead: pings were lost from 5 s after it began, and
+  the image hadn't arrived after 9 minutes.
 #>
 param(
     [string] $Target = 'ctek-esp32',
     [int] $Port = 8000,
     [switch] $NoBuild,
     [string] $Cli = 'C:\Users\nicho\arduino-cli\arduino-cli.exe',
-    [int] $TimeoutSec = 300
+    [int] $TimeoutSec = 300,
+    [int] $LimitKBps = 0
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -42,6 +49,19 @@ if (-not (Test-Path $bin)) { throw "No firmware at $bin; build first" }
 $size = (Get-Item $bin).Length
 "Sending $([Math]::Round($size / 1KB)) KB to http://${Target}:$Port/update ..."
 $sw = [Diagnostics.Stopwatch]::StartNew()
+if ($LimitKBps -gt 0) {
+    "  at most $LimitKBps KB/s, about $([Math]::Ceiling($size / 1KB / $LimitKBps)) s"
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    $out = & $curl -sS -X POST --data-binary "@$bin" -H 'Content-Type: application/octet-stream' `
+        --limit-rate "${LimitKBps}k" --max-time $TimeoutSec -w '\nHTTP %{http_code}, %{speed_upload} bytes/s' `
+        "http://${Target}:$Port/update?key=$key" 2>&1
+    $ok = $LASTEXITCODE -eq 0 -and ($out -join "`n") -match 'HTTP 200'
+    $text = ($out -join ' ').Trim()
+    if (-not $ok) { throw "Update failed after $([Math]::Round($sw.Elapsed.TotalSeconds)) s: $text" }
+    "{0} ({1:N0} s)" -f $text, $sw.Elapsed.TotalSeconds
+    "The ESP32 is restarting; it should answer again in about 10 s."
+    return
+}
 try {
     $resp = Invoke-WebRequest -Method Post -Uri "http://${Target}:$Port/update?key=$key" -InFile $bin `
         -ContentType 'application/octet-stream' -TimeoutSec $TimeoutSec -UseBasicParsing

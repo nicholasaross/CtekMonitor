@@ -5,7 +5,8 @@
 # strength, the program and the age of the reading as text below. Both views also list
 # when each stage of this charge began, from the ESP32's /charges.json (or /history), and an
 # estimate of when the next one starts, from how long each step has taken before. The BOOT button or a tap switches
-# between two views: zoomed on the lights, and the whole charger.
+# between three views: zoomed on the lights, the whole charger, and the ESP32 camera's own
+# picture of the lights, ringed where it reads each one (/panel.rgb565, fetched with each reading).
 #
 # Pictures: tools/make_art.py turns the photo into, per view, a base picture with every LED
 # off (/ctek/base_<view>.rgb) and each LED's cell lit and unlit (/ctek/leds_<view>.bin), all
@@ -52,12 +53,16 @@ except ImportError:
     DEMO = False
 HISTORY_URL = STATUS_URL.rsplit("/", 1)[0] + "/history"   # the ESP32's last 100 changes
 CHARGES_URL = STATUS_URL.rsplit("/", 1)[0] + "/charges.json"   # each charge, from its card
+# The camera's picture of the LEDs for the live view, made on the ESP32 at the size it's shown,
+# its green scaled as make_art.py's --green does for the pictures of the other views.
+PANEL_URL = STATUS_URL.rsplit("/", 1)[0] + "/panel.rgb565?w=%d&h=%d&green=90"
 
 from boards import init_display
-from ctek_board import Board
+from ctek_board import Board, LIVE_H
 
 HTTP_TIMEOUT_S = 4       # the box's WiFi loses packets while charging hard: don't hang
 CHARGES_TIMEOUT_S = 10   # /charges.json reads the card's whole log: 0.34 s for 572 lines
+PANEL_TIMEOUT_S = 10     # /panel.rgb565 is ~100 KB
 TICK_MS = 50             # how often the wait loop runs Board.tick
 INPUT_POLL_MS = 15
 PRESS_DEBOUNCE_MS = 300
@@ -256,6 +261,21 @@ def fetch_stages(stages):
     return "history (%d changes)" % fetch_history(HISTORY_URL, stages)
 
 
+def fetch_panel(board):
+    """The camera's picture of the LEDs, drawn by the board as it arrives: at 320 x 159 it's
+    ~100 KB, which nothing here could hold at once."""
+    s = _http_open(PANEL_URL % (board.d.width, LIVE_H), PANEL_TIMEOUT_S)
+    try:
+        status = s.readline()
+        if b" 200 " not in status:
+            raise OSError("HTTP " + status.decode().strip())
+        while s.readline() not in (b"", b"\r\n"):   # the headers
+            pass
+        board.live_picture(s)
+    finally:
+        s.close()
+
+
 def http_get_json(url):
     """A minimal HTTP/1.0 GET returning parsed JSON."""
     s = _http_open(url)
@@ -337,6 +357,15 @@ def run():
                             except Exception as exc:
                                 print("history failed:", exc)
                                 board.stages.history_failed()
+                        if board.live_view():
+                            gc.collect()
+                            t0 = time.ticks_ms()
+                            try:
+                                fetch_panel(board)
+                                print("picture in %d ms" % time.ticks_diff(time.ticks_ms(), t0))
+                            except Exception as exc:
+                                print("picture failed:", exc)
+                                board.picture_failed()
                 gc.collect()
                 pending = inputs.wait(POLL_INTERVAL_S, board.tick)
                 if wlan and not wlan.isconnected():

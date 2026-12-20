@@ -94,6 +94,11 @@ struct Reading {
 class Reader {
  public:
   static constexpr int kWindow = 40;       // samples per LED (4 s at 10 fps)
+  // A blinking light stays blinking until it has been dark this many samples (12 s): a slow blink
+  // with short flashes can be lit in under 10% of the window, and without this hold it read as
+  // blinking and off by turns. On 2026-12-16 the power light in the charger's energy-save mode
+  // (no battery) did so 1,402 times in 80 minutes.
+  static constexpr int kBlinkHold = 120;
   void setLayout(const Layout &l);
   const Layout &layout() const { return layout_; }
   // Samples one frame. Returns true if the reading (any LED's state) changed.
@@ -103,6 +108,7 @@ class Reader {
  private:
   Layout layout_ = defaultLayout();
   uint64_t history_[kLeds] = {};
+  uint16_t dark_[kLeds] = {};               // samples since each LED was last lit
   int samples_ = 0;
   Reading reading_ = {};
 };
