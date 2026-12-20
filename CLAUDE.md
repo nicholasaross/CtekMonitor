@@ -12,7 +12,10 @@ work.
 ## Devices
 
 - **ESP32-S3 `ctek-esp32`:** the important one now.
-  - **Address:** 192.168.1.229, MAC 28:84:85:25:42:98.
+  - **Address:** from DHCP, so it can change: 192.168.1.229 until 12 Dec, 192.168.1.230 on
+    20 Dec. MAC 28:84:85:25:42:98. Use the name `ctek-esp32`, or look the MAC up with
+    `Get-NetNeighbor -LinkLayerAddress 28-84-85-25-42-98`. `logs/overnight/esp32-overnight.sh`
+    takes the address as its third argument.
   - **Board:** Freenove ESP32-S3-WROOM N16R8 with a GC0308 camera and a 1 GB microSD card.
   - **Where it is:** in the charger box, powered by a Raspberry Pi 27 W USB-C adapter from the
     box's 4-way power strip. It's on COM3 only when brought indoors.
@@ -36,6 +39,29 @@ work.
     - **Without the board:** `python -I cyd-display/tools/render_screen.py OUT.png [--view
       whole] [--at TIME --rssi N]` runs `ctek_board.py` on the PC against a stand-in display.
     - **Checked 13 Dec:** both views drawn by the board matched the PC's in all 76,800 pixels.
+
+## 20 Dec: a charge after a few days off the charger
+
+- **Switched on at ~13:08:38** (the ESP32's boot), charger and ESP32 together, program car + AGM.
+  - **The ESP32 saw:** step 2 Soft start at uptime 1, step 3 Bulk at uptime 9 (~13:08:47).
+    Step 1 wasn't lit.
+  - **Untouched since 12 Dec,** the user says. The 13:12 snapshot's circles land on all six
+    lit LEDs.
+- **Running** (background jobs of this session):
+  - **The ferrite test (Next steps 1):** `logs/ferrite-2026-12-20/`, 8 h from 13:11:53, pinging
+    .230. `start.txt` has the boot times.
+  - **The event logger:** connected at 13:09:22.
+- **The charger's power light went off at 14:17 on 16 Dec,** the card log's last line before
+  today, with the ESP32 up 317,032 s (since 22:13 on 12 Dec). When the ESP32 itself went off
+  isn't logged.
+- **First 10 minutes of Bulk (13:11:41–13:21:41):** 179 of 179 pings, median 17 ms, max 499 ms.
+  On 11 Dec, without ferrites, Bulk and early Absorption lost 64%.
+- **Fix built, not installed:** changes logged before the clock was set are now placed by their
+  uptime (README "The charges page"). Built 13:25 (1,318,492 bytes); tests pass.
+  - **When to install:** in Float, and never before this boot has logged a change with a time
+    (Absorption's at the latest). The update restarts the ESP32, and a restart drops the
+    untimed changes of a boot with no timed line, so Bulk's start would be lost for good.
+  - **Until then:** the live `/charges.json` gives `"current":null` (checked 13:26).
 
 ## State on 2026-12-12 at ~22:10
 

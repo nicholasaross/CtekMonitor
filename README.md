@@ -529,6 +529,18 @@ highest step light that isn't off.
     - **"≤":** marks a change first seen after a restart, which could have happened earlier.
   - **Ignored:** a step lit for under 15 s just before the next one isn't a stage. Steps light
     cumulatively, so step 6 can light a moment before step 7.
+  - **Changes from before the clock was set** (added 20 Dec): they're logged with an uptime but
+    no time.
+    - **How they're placed:** by uptime, from the first later line of the same boot that has a
+      time. For the boot still running, the ESP32's clock and uptime now are used instead (the
+      page reads them from `/status`).
+    - **Why:** on 20 Dec the ESP32 and the charger were switched on together. Soft start
+      (uptime 1) and Bulk (uptime 9) came before the clock was set, so the charge had no start
+      and Bulk's length couldn't count.
+    - **Restarts:** a restart is now also seen when `seq` starts again, since two restarts can
+      each log their first line at uptime 1. Untimed changes from a restart that never got a
+      time are dropped.
+    - **The limit:** at most the newest 64 untimed changes per boot are kept.
   - **Typical length:** the median of stages seen to begin and end, and ended by the next stage,
     not by unplugging. With an even count, it's the average of the two middle values.
   - **Tested** against the card's real log and made-up logs covering restarts, unplugging, a
@@ -546,6 +558,10 @@ highest step light that isn't off.
     with MSVC (via `tools/charges-host-test.cpp`), and checks it agrees with the page's code.
     - **The cases:** the made-up logs, a real log, and a summer-time log (+01:00) of 12
       charges, which also checks the limit of 10.
+    - **Untimed changes:** placed from a later line or from a clock, in UTC, summer time and
+      across midnight; two restarts at uptime 1; and the limit of 64.
+    - **With a clock:** `--clock TIME UPTIME` after the log gives the ESP32's clock when the
+      log was taken. On 20 Dec's log, it placed Bulk at 13:08:47, exact.
     - **Live:** `/charges.json` also agreed with the page's code on the live log.
 - **PC tools:**
   - **`tools/ctek-events.ps1 -Log logs/ctek-events.log`:** follows `/events` and logs each

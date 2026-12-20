@@ -60,6 +60,41 @@ bool parseTime(const std::string &s, int64_t &out) {
   return true;
 }
 
+void civilFromDays(int64_t z, int &y, int &m, int &d) {   // the inverse of daysFromCivil
+  z += 719468;
+  const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  const unsigned doe = (unsigned)(z - era * 146097);
+  const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const unsigned mp = (5 * doy + 2) / 153;
+  d = (int)(doy - (153 * mp + 2) / 5 + 1);
+  m = (int)(mp < 10 ? mp + 3 : mp - 9);
+  y = (int)((int64_t)yoe + era * 400 + (m <= 2));
+}
+
+// Seconds since 1970 (UTC) as a log time in the zone of `like` ("...+01:00", "...Z" or none).
+std::string formatTime(int64_t t, const std::string &like) {
+  std::string zone;
+  int oh = 0, om = 0;
+  if (like.size() >= 25 && (like[19] == '+' || like[19] == '-') && sscanf(like.c_str() + 20, "%2d:%2d", &oh, &om) == 2) {
+    zone = like.substr(19, 6);
+    t += (like[19] == '-' ? -1 : 1) * (oh * 3600 + om * 60);
+  } else if (like.size() >= 20 && like[19] == 'Z') {
+    zone = "Z";
+  }
+  int64_t days = t / 86400, secs = t % 86400;
+  if (secs < 0) {
+    secs += 86400;
+    days--;
+  }
+  int y, m, d;
+  civilFromDays(days, y, m, d);
+  char out[32];
+  snprintf(out, sizeof out, "%04d-%02d-%02dT%02d:%02d:%02d%s", y, m, d, (int)(secs / 3600), (int)(secs / 60 % 60),
+           (int)(secs % 60), zone.c_str());
+  return out;
+}
+
 std::string esc(const std::string &s) {
   std::string o;
   for (char ch : s) {
@@ -73,20 +108,57 @@ std::string esc(const std::string &s) {
 
 void ChargeLog::add(const char *line) {
   lines_++;
-  long up;
-  if (number(line, "uptime", up)) {
-    if (prevUptime_ >= 0 && up < prevUptime_) boot_++;   // the ESP32 restarted
-    prevUptime_ = up;
+  long up = -1, seq = -1;
+  const bool hasUp = number(line, "uptime", up), hasSeq = number(line, "seq", seq);
+  // The ESP32 restarted: its uptime went back, or its count of changes started again (two
+  // restarts each logged at uptime 1).
+  if ((hasUp && prevUptime_ >= 0 && up < prevUptime_) || (hasSeq && prevSeq_ >= 0 && seq <= prevSeq_)) {
+    boot_++;
+    pending_.clear();   // changes from before its clock was set that can't be placed now
   }
+  if (hasUp) prevUptime_ = up;
+  if (hasSeq) prevSeq_ = seq;
   std::string time;
-  int64_t t;
-  if (!isTrue(line, "valid") || !text(line, "time", time) || !parseTime(time, t)) return;   // no clock yet
+  int64_t t = 0;
+  const bool timed = text(line, "time", time) && parseTime(time, t);
+  if (timed && hasUp && !pending_.empty()) placePending(t - up, time);   // the clock is set now
+  if (!isTrue(line, "valid")) return;
+  Reading r;
   long step = 0;
   number(line, "step", step);
+  r.step = (int)step;
   std::string power;
   text(line, "power", power);
-  const bool on = step >= 1 && power != "off";
+  r.on = step >= 1 && power != "off";
+  text(line, "stage", r.stage);
+  text(line, "mode", r.mode);
+  r.uptime = hasUp ? up : -1;
+  if (!timed) {   // no clock yet: kept until a time for this boot is known
+    if (!hasUp) return;
+    if (pending_.size() >= kMaxPending) pending_.erase(pending_.begin());
+    pending_.push_back(r);
+    return;
+  }
+  place(r, time, t);
+}
 
+void ChargeLog::anchor(const std::string &time, long uptime) {
+  int64_t t;
+  if (!pending_.empty() && parseTime(time, t) && uptime >= pending_.back().uptime) placePending(t - uptime, time);
+}
+
+void ChargeLog::placePending(int64_t offset, const std::string &zoneFrom) {
+  std::vector<Reading> p;
+  p.swap(pending_);
+  for (const Reading &r : p) {
+    const int64_t t = offset + r.uptime;
+    place(r, formatTime(t, zoneFrom), t);
+  }
+}
+
+void ChargeLog::place(const Reading &r, const std::string &time, int64_t t) {
+  const int step = r.step;
+  const bool on = r.on;
   bool dropped = false;
   if (haveCur_ && (!on || step < cur_.step)) {
     dropped = on;
@@ -98,21 +170,18 @@ void ChargeLog::add(const char *line) {
     haveCur_ = false;
   }
   if (on) {
-    std::string stage, mode;
-    text(line, "stage", stage);
-    text(line, "mode", mode);
     if (!haveCur_) {
       const bool seen = haveLastTimed_ && lastBoot_ == boot_ && (!lastOn_ || dropped);
       cur_ = Charge();
-      cur_.step = (int)step;
-      cur_.stages.push_back({(int)step, stage, time, t, seen && step <= 2});
+      cur_.step = step;
+      cur_.stages.push_back({step, r.stage, time, t, seen && step <= 2});
       haveCur_ = true;
     } else if (step > cur_.step) {
-      cur_.stages.push_back({(int)step, stage, time, t, cur_.boot == boot_});
-      cur_.step = (int)step;
+      cur_.stages.push_back({step, r.stage, time, t, cur_.boot == boot_});
+      cur_.step = step;
     }
     cur_.boot = boot_;
-    cur_.mode = mode;
+    cur_.mode = r.mode;
     cur_.last = time;
   }
   haveLastTimed_ = true;

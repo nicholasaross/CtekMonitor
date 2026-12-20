@@ -1118,14 +1118,28 @@ seen, so its length is a minimum (&ge;); a change first seen after a restart cou
 // light on; it ends at a reading with neither, or when the step drops (a new charge). A stage's
 // start is exact only when its change was seen: the first stage of a charge only if it's step 1 or
 // 2 just after a reading with nothing lit or a higher step, and no change first seen after the ESP32
-// restarted.
-function splitCharges(lines){
-  const charges=[];let cur=null,prev=null,boot=0,lastTimed=null;
+// restarted. Changes logged before the ESP32's clock was set have no time: they're placed by their
+// uptime, from the first later line of the same boot with a time, or from clock ({time,uptime},
+// the ESP32's /status now) for the boot still running.
+function splitCharges(lines,clock){
+  const charges=[];let cur=null,prev=null,boot=0,lastTimed=null,pending=[];
+  const placePending=off=>{const p=pending;pending=[];for(const r of p)place(r,off+r.uptime*1000);};
   for(const r of lines){
-    if(prev&&r.uptime<prev.uptime)boot++;           // the ESP32 restarted
+    if(prev&&(r.uptime<prev.uptime||r.seq<=prev.seq)){boot++;pending=[];}   // the ESP32 restarted
     prev=r;
-    if(!r.valid||!r.time)continue;                  // no clock yet: it can't be placed
-    const t=Date.parse(r.time),on=r.step>=1&&r.power!=='off';
+    const t=r.time?Date.parse(r.time):NaN;
+    if(!isNaN(t)&&r.uptime!=null&&pending.length)placePending(t-r.uptime*1000);   // the clock is set now
+    if(!r.valid)continue;
+    if(isNaN(t)){                                   // no clock yet: kept until a time for this boot is known
+      if(r.uptime!=null){if(pending.length>=64)pending.shift();pending.push(r);}
+      continue;
+    }
+    place(r,t);
+  }
+  if(clock&&clock.time&&pending.length&&clock.uptime>=pending[pending.length-1].uptime)
+    placePending(Date.parse(clock.time)-clock.uptime*1000);
+  function place(r,t){
+    const on=r.step>=1&&r.power!=='off';
     let dropped=false;
     if(cur&&(!on||r.step<cur.step)){
       dropped=on;
@@ -1181,10 +1195,12 @@ function lengthText(s,now){
   if(s.seconds==null)return dur((now-s.start)/1000)+' so far';
   return (s.exact?(s.endExact?'':'&le; '):(s.endExact?'&ge; ':'~ '))+dur(s.seconds);
 }
-fetch('log').then(r=>{if(!r.ok)throw new Error(r.status+' '+r.statusText);return r.text();}).then(text=>{
+// The status gives the ESP32's clock and uptime, to place changes made before its clock was set.
+Promise.all([fetch('log').then(r=>{if(!r.ok)throw new Error(r.status+' '+r.statusText);return r.text();}),
+             fetch('status').then(r=>r.ok?r.json():null).catch(()=>null)]).then(([text,st])=>{
   const lines=[];let bad=0;
   for(const l of text.split('\n'))if(l.trim()){try{lines.push(JSON.parse(l));}catch(e){bad++;}}
-  const charges=splitCharges(lines),now=Date.now();
+  const charges=splitCharges(lines,st),now=Date.now();
   $('sum').textContent=lines.length+' changes in the card\'s log, '+charges.length+' charge'+(charges.length==1?'':'s')+
                        (bad?' ('+bad+' unreadable lines skipped)':'')+'.';
   let html='';
@@ -1509,6 +1525,11 @@ static void handleChargesJson(WiFiClient &c) {
     if (!line.empty()) log.add(line.c_str());
     std::lock_guard<std::mutex> lock(sdMutex);
     f.close();
+  }
+  if (clockSet()) {   // places this boot's changes from before the clock was set
+    char now[32];
+    isoTime(time(nullptr), now, sizeof now);
+    log.anchor(now, (long)(millis() / 1000));
   }
   log.finish();
   const std::string json = log.json();
