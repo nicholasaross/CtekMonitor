@@ -105,7 +105,9 @@ Listings change, so check a listing against these notes before buying. The Raspb
 | `cyd-display/tools/make_art.py` | the PC | Makes the CYD's pictures from CTEK's photo |
 | `cyd-display/tools/screenshot.py` | the PC, with the CYD on USB | Reads the CYD's screen back from its display memory, as a PNG |
 | `cyd-display/tools/render_screen.py` | the PC | Draws the CYD's screen as a PNG with the CYD's own code, without the board |
-| `tools/esp32-ota.ps1` | the PC | Builds the ESP32 firmware and installs it over WiFi |
+| `tools/esp32-ota.ps1` | the PC | Builds the ESP32 firmware and installs it over WiFi, in pieces, then waits for it to confirm itself |
+| `tools/test-upload.ps1`, `tools/upload-host-test.cpp` | the PC | Test `ctek_upload.cpp`: CRC-32, SHA-256 and the rules for update pieces |
+| `tools/fake-esp32-update.py` | the PC | Stands in for the ESP32's update requests on 127.0.0.1, dropping some on purpose, to test `esp32-ota.ps1` |
 | `tools/esp32-serial.py` | the PC | Reads the ESP32's serial log on COM3 without resetting it, and sends it commands |
 | `tools/ctek-events.ps1` | the PC | Follows the ESP32's live LED readings (`/events`) and logs each change |
 | `tools/ctek-leds.ps1` | the PC (PowerShell 7) | Reads the LEDs from the ESP32's snapshots; the PC's copy of discovery |
@@ -301,7 +303,9 @@ CTEK charger and reads its LEDs itself (see [The charger box](#the-charger-box-e
 | http://ctek-esp32:8000/charges.json | The same, summed up for the CYD display: each step's lengths (the newest 10) and the current charge's stages |
 | http://ctek-esp32:8000/layout | Where each LED is in the picture, the threshold, and when it was found |
 | http://ctek-esp32:8000/calibrate | GET: find the LEDs in a fresh frame and show the result. POST: also save and use it |
-| http://ctek-esp32:8000/update?key=… | POST a firmware `.bin` to install it over WiFi (`tools/esp32-ota.ps1`) |
+| http://ctek-esp32:8000/update?key=… | POST a whole firmware `.bin` to install it over WiFi (firmware before 2026-12-20) |
+| http://ctek-esp32:8000/update/…?key=… | Install over WiFi in pieces: `begin`, `piece`, `status`, `commit`, `abort` (`tools/esp32-ota.ps1`; see [How the firmware works](#how-the-firmware-works)) |
+| http://ctek-esp32:8000/version | Which firmware runs (git commit, build time, partition) and whether it's on probation or confirmed |
 | http://ctek-esp32:8000/log | Every change ever recorded, from the microSD card (one JSON object per line) |
 | http://ctek-esp32:8000/statuslog | A status line every 10 minutes from the card (reading, WiFi signal, memory) |
 | http://ctek-esp32:8000/snaps | The pictures saved on the card, one per change, as JSON; each at `/snaps/<name>`. Older firmware blocked the ESP32 for minutes while it listed: see below |
@@ -379,8 +383,54 @@ that evening.
   hold up the others. This is the same design as the Pi script.
 - **Settings kept in flash:** the LED layout found by `/calibrate` (positions, threshold,
   exposure) is stored in NVS (namespace `ctek`), so it survives restarts and firmware updates.
-- **Updates over WiFi** (`/update`): the firmware receives the whole image into PSRAM, then
-  writes it to flash. For 1.3 MB on 2026-12-12 that was 14 s receiving and 3 s writing.
+- **Updates over WiFi, in pieces** (since 2026-12-20, `ctek_upload.cpp`): made for the box's poor
+  link. `pwsh tools/esp32-ota.ps1` builds the firmware and installs it this way.
+  - **Pieces:** the PC sends the image in 16 KB pieces, each a short request with its CRC-32
+    (`/update/begin`, `/update/piece`). A failed piece is sent again after a pause that grows
+    (1, 2, 4 … 30 s), and if the ESP32 restarts and loses them, the PC starts again. The camera
+    and the LED reader carry on meanwhile.
+  - **Checked before writing:** `/update/commit` writes flash only if the whole image's SHA-256
+    matches the one the PC named at `begin`. Only then does the camera stop (~3 s of writing),
+    and the ESP32 restarts into the new firmware.
+  - **Probation and going back:** a new firmware starts on probation. It confirms itself once
+    it has been up a minute with WiFi, the LED reader reading and a request answered. If not by
+    ten minutes, or if it restarts first, the bootloader goes back to the previous firmware
+    (ESP-IDF's rollback, which Arduino normally skips: the firmware overrides
+    `verifyRollbackLater()`). So a build that breaks WiFi undoes itself.
+  - **While on probation:** ESP-IDF won't install over it, so installs are refused (409) and
+    the PC waits.
+  - **`/version`:** the git commit built (`fw_version.h`, written by `esp32-ota.ps1`, with
+    `-dirty` for uncommitted changes), the build time, the partition, and the state: `pending`
+    on probation, `valid` once confirmed. `rolled_back` names any update taken back.
+  - **What the PC does:** it checks `/version` first, waits out any probation, sends the
+    pieces, commits, then waits for the new version to be `valid` or to go back, and says
+    which.
+  - **From the box, 2026-12-20 at 22:33:** all 82 pieces got through at the first try, 1,306 KB
+    in 308 s (4.2 KB/s). Every piece's request was answered, so the ESP32's network stayed up,
+    where every whole-image install that day nearly stopped it (below). The ESP32 wrote the
+    image, restarted into it at ~22:38:36 and confirmed itself. It was still `valid` in Float
+    the next morning. No separate ping probe ran during it.
+  - **Old firmware** (no `/version`): the PC sends the whole image to `/update`, below, with a
+    30-minute timeout.
+  - **Testing it without the ESP32:**
+    - `pwsh tools/test-upload.ps1` checks the C++: CRC-32 and SHA-256 against published
+      values, and the rules for pieces.
+    - `tools/fake-esp32-update.py` stands in for the ESP32 on 127.0.0.1. It can drop requests,
+      forget the pieces, corrupt one, lose the commit's reply, act as old firmware or go back.
+      On 2026-12-20, `esp32-ota.ps1 -Key test` against it got the image across unchanged with
+      30% of requests dropped (46 retries). It also started again after a lost upload, resent
+      everything after a SHA-256 mismatch, fell back to `/update` for old firmware, and
+      reported a firmware that went back.
+    - **A lost commit reply hung the script, fixed 2026-12-21:** from the box, the commit
+      reply's head arrived but its body never did, since the ESP32 restarts half a second
+      after sending them. `Invoke-WebRequest -TimeoutSec` limits only the wait for the head,
+      so the script waited ten hours for the body. It now also sets `-OperationTimeoutSeconds`.
+      With `--lose-commit-reply`, it gave up after 60 s, and `/version` showed the install.
+  - **`-TestRollback`** builds a firmware that never confirms itself, to check going back
+    (after two minutes).
+- **Updates over WiFi, whole** (`/update`): the firmware receives the whole image into PSRAM,
+  then writes it to flash. For 1.3 MB on 2026-12-12 that was 14 s receiving and 3 s writing.
+  Firmware from before 2026-12-20 has only this.
   - **Why not write as it arrives:** each flash erase locks out PSRAM, where the core keeps WiFi
     and network buffers (`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`).
   - **What happened when it did:** every transfer stalled. Only 37 KB or 129 KB of 1.3 MB
@@ -409,6 +459,14 @@ that evening.
       ESP32 never went 30 s without data, and it had the whole image by ~20:20:40: about
       1.5 KB/s. It wrote it to flash and restarted into it at ~20:20:42.
     - **So the six probably failed only because the trickle stopped** before the image was in.
+    - **21:20:02, to install the pieces firmware, the same way:** from ~8 s in, not one of ~3,500
+      pings or HTTP requests over 29½ minutes got an answer, though the ESP32 still answered
+      ARP. curl handed over the whole image (742 bytes/s on average), but the ESP32 gave up and
+      restarted on the old firmware at ~21:49:45, so a gap of 30 s came first.
+    - **22:04:43, the same, and it worked:** curl gave up after 28 minutes (795 bytes/s), but
+      the ESP32 had restarted into the new firmware at ~22:31:48. So two of nine whole-image
+      installs from the box worked, in ~14 and ~27 minutes: a gamble, which installs in
+      pieces now avoid.
     - **"Handed over" isn't "arrived":** curl counts the bytes Windows accepted, and Windows
       kept sending after curl stopped, which is why the ESP32 restarted later. So these
       figures are only upper bounds on what arrived.
@@ -430,8 +488,8 @@ that evening.
     - **What would show it:** the ESP32's serial log during an install, on USB (COM3). The
       new firmware has the same update handler, so expect the same until then.
     - **The safeguard worked:** nothing is written to flash until the whole image is in, so
-      each failure only cost a restart. The watching stopped for ~9, ~2, ~1.5, ~2.5, ~2, ~3
-      and ~14 minutes.
+      each failure only cost a restart. The watching stopped for ~9, ~2, ~1.5, ~2.5, ~2, ~3,
+      ~14, ~30 and ~27 minutes.
 - **microSD card:** each change of reading is appended to `/ctek/changes.jsonl`, with a JPEG of
   that moment in `/ctek/snaps/`. Every 10 minutes a status line goes to `/ctek/status.jsonl`.
   So nothing is lost while WiFi is down, and the record outlives restarts (the in-memory
@@ -704,7 +762,9 @@ shows. The step is the highest step light that isn't off.
       dropout, since a WiFi drop can leave the connection open but dead. Tested on 12 Dec
       against a fake feed that went silent: it gave up after exactly 45 s.
     - **Not yet tested:** catching up from `/history` after a real dropout.
-  - **`tools/esp32-ota.ps1`:** builds the firmware and installs it over WiFi.
+  - **`tools/esp32-ota.ps1`:** builds the firmware and installs it over WiFi, in pieces, then
+    waits for it to confirm itself (see [How the firmware works](#how-the-firmware-works)).
+    `-NoBuild` installs the last build; `-Force` installs even the version already running.
 
 **Installing it** (once, by USB; after that `tools/esp32-ota.ps1` installs updates over WiFi):
 

@@ -48,9 +48,28 @@ work.
   - **Untouched since 12 Dec,** the user says. The 13:12 snapshot's circles land on all six
     lit LEDs.
 - **Running** (background jobs of this session):
-  - **The ferrite test (Next steps 1):** `logs/ferrite-2026-12-20/`, 8 h from 13:11:53, pinging
-    .230. `start.txt` has the boot times.
   - **The event logger:** connected at 13:09:22.
+- **The ferrite test (Next steps 1), finished:** `logs/ferrite-2026-12-20/`, 13:11:53–21:14:59,
+  a ping every ~3.3 s to .230. Leaving out the windows we disturbed (below), 4 of 7,506 pings
+  were lost:
+
+  | Spell | Pings | Lost | Median | p90 |
+  |---|---|---|---|---|
+  | Bulk, 13:11–13:51 | 718 | 0 | 23 ms | 75 ms |
+  | Absorption to 15:11 (the first 2 h) | 914 | 0 | 27 ms | 193 ms |
+  | Absorption, 15:11–19:14 | 4,094 | 2 | 35 ms | 177 ms |
+  | Analyse and Float, old firmware, to 20:21 | 853 | 1 | 29 ms | 125 ms |
+  | Float, new firmware, 20:21–21:15 | 927 | 1 | 47 ms | 497 ms |
+
+  - **A heavier charge than 11 Dec's:** Bulk 43 min and Absorption 5 h 23 min, against ~5 min
+    and ~4 h then. 11 Dec, without ferrites, lost 64% (20:47–21:12) and 45% (21:13–22:25).
+  - **The verdict:** the link no longer fails under charging current. Which of 12 Dec's four
+    changes did it can't be told apart (Next steps 1).
+  - **What did hurt it was us:** the `/snaps` stall and the seven installs, 454 of the 641
+    pings in those windows lost. After each restart replies were slow for a while: 40% lost at
+    14:51–15:01, median 245 ms at 20:20–20:30.
+  - **On the new firmware:** median 26–55 ms per 10 min from 20:30, but p90 ~500 ms at
+    20:50–21:10. Perhaps the CYD's live view (~100 KB per picture); not checked.
 - **The CYD (COM7) couldn't reach the ESP32** at its new address. Its `ctek_config.py` now uses
   the name `ctek-esp32`, which it resolves through the router's DNS (6 ms; the old note that it
   couldn't was out of date). `ctek_client.py` keeps the address and looks it up again after a
@@ -89,6 +108,37 @@ work.
     - **The cause of the near-dead network is still unknown,** and the new firmware has the
       same update handler. Expect future installs over WiFi to behave the same until the
       serial log shows why.
+  - **The pieces firmware is installed and confirmed:** `8983b85-dirty`, from the box, by the
+    overnight loop below. At 08:27 on 21 Dec: `valid` on app0, up since 22:38:36, reading
+    Float; 20 of 20 pings, but median 216 ms.
+    - **The overnight loop, from 22:04 on 20 Dec, at the user's request** ("keep trying the
+      install until it works"; the box was out of reach): `logs/ota-2026-12-20/retry-install.ps1`,
+      logging to `retry-loop.log` there. Each round: wait for a clean link, try a whole image,
+      wait for an answer, pause 3 minutes. Once in: reinstall the same build in pieces.
+    - **Its first round worked, whole:** sent from 22:04:43. curl gave up after 1,682 s (795
+      bytes/s), but the ESP32 had restarted into it at ~22:31:48 (app1). `valid` by 22:33:17.
+    - **Then in pieces, from the box: 82 of 82 pieces at the first try,** 1,306 KB in 308 s
+      (4.2 KB/s), 22:33:20–22:38:26. The commit wrote app0; the ESP32 restarted at ~22:38:36
+      and confirmed itself. Every piece's request was answered, so its network stayed up,
+      unlike in every whole-image install. No separate probe ran.
+    - **But the script hung after the commit, fixed 21 Dec:** the reply's head arrived, its
+      body never did (the ESP32 sends them as two writes and restarts 0.5 s later), and
+      `Invoke-WebRequest -TimeoutSec` covers only the head. It waited from 22:38 until
+      stopped at 08:27. `Invoke-Esp` now sets `-OperationTimeoutSeconds` too.
+      - **Tested:** `fake-esp32-update.py --lose-commit-reply` reproduced it (the script waited
+        until the stand-in shut down at 100 s); with the fix it gave up at 60 s, found the new
+        version by `/version`, and exited 0. A run with 30% of requests dropped still passed.
+      - **Not changed:** the firmware's commit reply. One write and a close before restarting
+        would usually get it through; it needs a new install.
+    - **Not done yet:** a deliberate rollback test (`esp32-ota.ps1 -TestRollback`), left for
+      when the user is around.
+    - **21:20:02, whole image:** for 29½ minutes nothing answered but ARP. curl handed over
+      the whole image (742 bytes/s), but the ESP32 restarted on `6e99482` at ~21:49:45: a
+      30 s gap came first. Logs: `logs/ota-2026-12-20/` (`install-legacy.log`, and
+      `probe-legacy.log`, a ping and HTTP probe twice a second).
+    - **So a whole-image install from the box is a gamble:** of nine on 20 Dec, two worked (in
+      ~14 and ~27 minutes) and seven failed. Earlier notes said "eight failed"; that was
+      wrong. Installs in pieces avoid it.
   - **Six installs over WiFi failed before it:** four in Absorption and one in Float at the
     user's request, and one in Float as planned (README "How the firmware works", "Updates
     over WiFi"). Each time pings died soon after the upload started, and the ESP32 restarted
@@ -361,9 +411,16 @@ work.
 ## Next steps
 
 0. **After the 20 Dec firmware (installed ~20:20:42; see State, 20 Dec):**
-   - **Why installs over WiFi nearly stop the network:** seven tries today, the last taking
-     ~14 minutes. Only the serial log can show it, with the ESP32 on COM3: one install on the
-     bench with `tools/esp32-serial.py` open. Moving the ESP32 risks moving the camera, which
+   - **Updates in pieces, with probation and going back** (README "How the firmware works"):
+     installed, and tested from the box at 22:33 on 20 Dec: 82 of 82 pieces at the first try,
+     confirmed (State, 20 Dec).
+     - **Still to do:** the rollback test (`esp32-ota.ps1 -TestRollback`), with the user around.
+       It installs a build that never confirms itself, which should go back after two minutes.
+     - **Optional, at the next install:** send the commit's reply in one write and close the
+       connection before restarting, so the PC usually hears "installed".
+   - **Why a whole-image install nearly stops the network:** nine tries on 20 Dec, two worked.
+     Pieces now avoid it, so it matters only for firmware older than 20 Dec. Only the serial
+     log can show it, with the ESP32 on COM3. Moving the ESP32 risks moving the camera, which
      would mean finding the LEDs again.
    - **The link after the install:** slow at first (median 135 ms). If it stays slow while the
      CYD shows the live view, make the CYD fetch the picture less often.
@@ -372,17 +429,12 @@ work.
    - **The slow-blink fix on the device:** the next time the charger loses its battery, power
      should read `blinking` steadily, and read `off` ~12 s after the flashing stops.
    - **`/panel.rgb565`'s drawing time:** in the ESP32's serial log only.
-1. **Judge the ferrites:** 12 Dec's log is done (see State), but its charge started from a full
-   battery.
-   - **Still to do:** log the first ~2 h of a charge from a flatter battery. Float can't show a
-     difference.
-   - **The script:** `bash logs/overnight/esp32-overnight.sh <hours> <folder>`. It isn't in
-     git, since `logs/` is ignored.
-   - **Compare with:** 64% loss (20:47–21:12) and 45% (21:13–22:25) on 11 Dec, without
-     ferrites.
-   - **Caveat:** a flatter or fuller battery changes the current, so note the battery's state.
-   - **A fair test of loss:** the first 2 h of a charge from a flatter battery, after the car
-     has been used. 12 Dec's charge started from a battery that was full that morning.
+1. **Judge the ferrites: done on 20 Dec** (see State, 20 Dec, "The ferrite test"). A heavier
+   charge than 11 Dec's lost no pings in its first 2 h, against 64% and 45% then.
+   - **Not separable:** the ferrites, the ESP32's distance from the charger, the box's rotation
+     and the new firmware all changed on 12 Dec, so the credit goes to the set.
+   - **The script, if needed again:** `bash logs/overnight/esp32-overnight.sh <hours> <folder>
+     [host]`. It isn't in git, since `logs/` is ignored.
 2. **Check the remaining LED positions when they light:**
    - **Since the move on 12 Dec:** all 14 positions come from discovery in Float on 10 lit LEDs
      (power, steps 1–7, car, AGM), fit error 1.2 px.
@@ -553,9 +605,19 @@ work.
 - **The ESP32's `/snaps` is safe since the 20 Dec firmware:** the old listing held the card's
   lock for many minutes with thousands of pictures, and the ESP32 stopped accepting
   connections. Any older firmware still does.
-- **Installs over WiFi crawl since 20 Dec:** the ESP32's network nearly stops during one, and
-  the image trickles in (14 min on 20 Dec). The PC must keep sending: `esp32-ota.ps1
-  -LimitKBps 10000` uses curl, and Windows goes on sending after curl's timeout.
+- **Installing firmware:** `pwsh tools/esp32-ota.ps1` (or `-NoBuild`). It sends pieces if the
+  ESP32 has `/version`, else the whole image with a 30-minute timeout.
+  - **Pieces from the box:** ~5 minutes (4.2 KB/s), with the ESP32 answering throughout.
+  - **A whole image crawls:** on 20 Dec the ESP32's network nearly stopped during each, and two
+    of nine got in (14 and 27 min). Only firmware older than 20 Dec needs one.
+  - **`Invoke-WebRequest -TimeoutSec`** limits only the wait for a reply's head; add
+    `-OperationTimeoutSeconds`, or a body lost as the ESP32 restarts is waited for forever.
+  - **Probation blocks installs:** a new firmware refuses one (409) until `/version` says
+    `valid`, about a minute after it starts.
+  - **Don't restart a new firmware on probation:** by `/update`, a reset or a power cut. That
+    takes it back to the previous firmware.
+  - **`fw_version.h`** (not in git) holds the version the script built; `-TestRollback` adds
+    `CTEK_TEST_ROLLBACK`. A build by plain arduino-cli says what's in it, or `unknown`.
 - **Pi:**
   - **Before camera tests, `apt` or `daemon-reload`:** stop `pi-camera-stream` first, or the
     watchdog can reset the Pi (`docs/raspberry-pi.md` "Known issues").

@@ -11,6 +11,9 @@
     http://ctek-esp32:8000/layout        where each LED is in the picture, as JSON
     http://ctek-esp32:8000/calibrate     GET: find the LEDs and show the result; POST: and save it
     http://ctek-esp32:8000/update?key=K  POST a firmware .bin to install it (key in secrets.h)
+    http://ctek-esp32:8000/update/...    the same in pieces, for a poor link: begin, piece, status,
+                                         commit, abort (ctek_upload.h; tools/esp32-ota.ps1 uses them)
+    http://ctek-esp32:8000/version       which firmware this is, and whether it's on probation
     http://ctek-esp32:8000/live          web page with the live stream
     http://ctek-esp32:8000/stream.mjpg   raw MJPEG stream (VLC, Home Assistant, etc.)
     http://ctek-esp32:8000/snapshot.jpg  a fresh single frame as a JPEG
@@ -53,6 +56,7 @@
 #include "ctek_charges.h"
 #include "ctek_leds.h"
 #include "ctek_panel.h"
+#include "ctek_upload.h"
 
 static_assert(ctek::kPanelLeds == ctek::kLeds, "ctek_panel.h and ctek_leds.h disagree on the number of LEDs");
 
@@ -60,6 +64,12 @@ static_assert(ctek::kPanelLeds == ctek::kLeds, "ctek_panel.h and ctek_leds.h dis
 #include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD and OTA_KEY; not in git
 #else
 #error "Copy secrets.h.example to secrets.h and fill in the WiFi name and password"
+#endif
+#if __has_include("fw_version.h")
+#include "fw_version.h"   // FW_VERSION, the git commit built: written by tools/esp32-ota.ps1, not in git
+#endif
+#ifndef FW_VERSION
+#define FW_VERSION "unknown"
 #endif
 
 // ---- Settings (the Pi's equivalents are in pi-camera-stream.service) ----
@@ -898,6 +908,8 @@ static const char *reasonPhrase(int code) {
     case 200: return "OK";
     case 400: return "Bad Request";
     case 403: return "Forbidden";
+    case 409: return "Conflict";
+    case 413: return "Payload Too Large";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 411: return "Length Required";
@@ -1393,10 +1405,97 @@ static void handleCalibrate(WiFiClient &c, const String &ip, bool save) {
   LOG("%s %s /calibrate: %s", ip.c_str(), save ? "POST" : "GET", d.message);
 }
 
+// ------------------------------------------------- firmware updates over WiFi ---
+
+// Probation. The bootloader starts a newly installed firmware as "pending verify", and if it
+// restarts before being confirmed, it goes back to the previous firmware. Arduino confirms it at
+// once unless verifyRollbackLater() says otherwise, so here it does: the firmware confirms itself
+// once it has been up a minute with WiFi connected, the LED reader reading and a request answered.
+// If it isn't healthy by ten minutes, it goes back itself. So a build that breaks WiFi, the
+// camera or the server undoes itself, with no trip to the box. (A restart for any other reason
+// while on probation goes back too.)
+extern "C" bool verifyRollbackLater() { return true; }
+
+static const uint32_t PROBATION_MIN_MS = 60000;
+#ifdef CTEK_TEST_ROLLBACK   // tools/esp32-ota.ps1 -TestRollback: never confirms itself, to test going back
+static const uint32_t PROBATION_MAX_MS = 120000;
+#else
+static const uint32_t PROBATION_MAX_MS = 600000;
+#endif
+static std::atomic<bool> onProbation{false};
+static std::atomic<uint32_t> requestsServed{0};
+
+static const char *otaStateName(esp_ota_img_states_t s) {
+  switch (s) {
+    case ESP_OTA_IMG_NEW: return "new";
+    case ESP_OTA_IMG_PENDING_VERIFY: return "pending";
+    case ESP_OTA_IMG_VALID: return "valid";
+    case ESP_OTA_IMG_INVALID: return "invalid";
+    case ESP_OTA_IMG_ABORTED: return "aborted";
+    default: return "undefined";   // e.g. flashed by USB: nothing to confirm
+  }
+}
+
+static void startProbation() {
+  esp_ota_img_states_t state;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+      state == ESP_OTA_IMG_PENDING_VERIFY) {
+    onProbation = true;
+    LOG("New firmware, on probation: it must be healthy within %u s, or the previous firmware comes back",
+        (unsigned)(PROBATION_MAX_MS / 1000));
+  }
+}
+
+// Called from loop(): confirms the firmware once healthy, or goes back if it isn't in time.
+static void checkProbation() {
+  static uint32_t lastMs = 0;
+  if (!onProbation || millis() - lastMs < 1000) return;
+  lastMs = millis();
+  bool reading;
+  {
+    std::lock_guard<std::mutex> lock(ledMutex);
+    reading = ledReader.reading().valid;
+  }
+#ifdef CTEK_TEST_ROLLBACK
+  reading = false;
+#endif
+  const uint32_t up = millis();
+  if (up >= PROBATION_MIN_MS && WiFi.status() == WL_CONNECTED && reading && requestsServed.load() > 0) {
+    const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    onProbation = false;
+    LOG("New firmware confirmed after %u s (WiFi, LED reader and %u requests): %s", (unsigned)(up / 1000),
+        (unsigned)requestsServed.load(), esp_err_to_name(err));
+  } else if (up >= PROBATION_MAX_MS) {
+    LOG("New firmware not healthy after %u s (WiFi %s, reader %s, %u requests): going back to the previous one",
+        (unsigned)(up / 1000), WiFi.status() == WL_CONNECTED ? "up" : "down", reading ? "reading" : "not reading",
+        (unsigned)requestsServed.load());
+    delay(200);
+    const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();   // returns only if it can't
+    LOG("Can't go back (%s): carrying on", esp_err_to_name(err));
+    onProbation = false;
+  }
+}
+
+// Writes an image to the update partition and sets it to boot: nullptr, or what went wrong. Stop
+// the camera first: each flash erase locks out PSRAM, where the image is.
+static const char *writeFirmware(const uint8_t *image, size_t size) {
+  const char *error = nullptr;
+  if (!Update.begin(size)) error = Update.errorString();
+  for (size_t done = 0; !error && done < size; done += 4096) {
+    const size_t n = std::min(size - done, (size_t)4096);
+    if (Update.write(const_cast<uint8_t *>(image) + done, n) != n) error = Update.errorString();
+    delay(1);
+  }
+  if (!error && !Update.end(true)) error = Update.errorString();   // checks the image, sets it to boot
+  if (error) Update.abort();   // after reading errorString(), which abort() would overwrite with "Aborted"
+  return error;
+}
+
 // Installs a firmware image sent as the request body. The key must match OTA_KEY in secrets.h.
 // The whole image goes into PSRAM first and is written to flash only once it's all here: each
 // flash erase locks out PSRAM, where the core keeps WiFi and network buffers, and receiving while
 // writing stalled every transfer on 2026-12-12 (37 KB and 129 KB of 1.3 MB arrived, then nothing).
+// Firmware older than 2026-12-20 has only this; tools/esp32-ota.ps1 uses it for those.
 static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
 #ifndef OTA_KEY
   sendError(c, 501, "Updates over WiFi are off: no OTA_KEY in secrets.h");
@@ -1404,6 +1503,10 @@ static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
   if (queryParam(req.query, "key") != OTA_KEY) {
     sendError(c, 403, "Wrong or missing key");
     LOG("%s POST /update refused: wrong key", ip.c_str());
+    return;
+  }
+  if (onProbation) {   // this would end in a restart, which would take the firmware back
+    sendError(c, 409, "This firmware is on probation: try again once /version says it's valid");
     return;
   }
   if (req.contentLength == 0) {
@@ -1446,13 +1549,7 @@ static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
   if (!error && got < size) error = c.connected() ? "no data for 30 s" : "connection closed";
   if (!error) {
     LOG("Firmware update: %u bytes received in %.1f s; writing to flash", (unsigned)size, (t1 - t0) / 1000.0);
-    if (!Update.begin(size)) error = Update.errorString();
-    for (size_t done = 0; !error && done < size; done += 4096) {
-      const size_t n = std::min(size - done, (size_t)4096);
-      if (Update.write(image + done, n) != n) error = Update.errorString();
-      delay(1);
-    }
-    if (!error && !Update.end(true)) error = Update.errorString();  // checks the image, sets it to boot
+    error = writeFirmware(image, size);
   }
   heap_caps_free(image);
   if (!error) {
@@ -1460,7 +1557,6 @@ static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
     sendResponse(c, 200, "text/plain; charset=utf-8", msg, sizeof msg - 1);
     LOG("Firmware update installed (flash written in %.1f s); restarting", (millis() - t1) / 1000.0);
   } else {
-    Update.abort();  // after reading errorString(), which abort() would overwrite with "Aborted"
     char msg[160];
     snprintf(msg, sizeof msg, "Update failed (%s; %u of %u bytes received); restarting with the old firmware", error,
              (unsigned)got, (unsigned)size);
@@ -1471,6 +1567,233 @@ static void handleUpdate(WiFiClient &c, const Request &req, const String &ip) {
   delay(500);
   ESP.restart();
 #endif
+}
+
+// Updates in pieces, for the box's poor WiFi. On 2026-12-20 a 1.3 MB image sent in one go never
+// got through: from ~3 s in, the ESP32's network all but stopped (cause unknown), six tries failed,
+// and a seventh crept in over 14 minutes. Here the PC sends pieces of ctek::Upload::kPiece bytes,
+// each its own short request with its CRC-32, and resends any that fail. The camera and the LED
+// reader carry on meanwhile; only the commit, once every piece is here and the whole image's
+// SHA-256 matches, stops them to write flash and restart. All need ?key= (OTA_KEY).
+//   POST /update/begin?size=N&sha256=HEX   start, or carry on with the same image: which pieces are wanted
+//   POST /update/piece?i=I&crc=HEX         piece I as the body (CRC-32 in hex)
+//   GET  /update/status                    how far it's got
+//   POST /update/commit                    check the SHA-256, write flash, restart into it
+//   POST /update/abort                     drop the pieces
+// The pieces are kept in PSRAM until a restart, or half an hour without one.
+static void *psramAlloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+static ctek::Upload upload(psramAlloc, heap_caps_free);
+static std::mutex uploadMutex;
+static uint32_t uploadTouchedMs = 0;
+static const uint32_t UPLOAD_IDLE_MS = 1800000;
+
+static void sendJsonCode(WiFiClient &c, int code, const char *json) {
+  sendResponse(c, code, "application/json", json, strlen(json));
+}
+
+// The upload's state as JSON, with an optional result first; uploadMutex held.
+static void uploadJson(char *out, size_t n, const char *result) {
+  char wanted[512];
+  upload.missing(wanted, sizeof wanted);
+  snprintf(out, n,
+           "{%s%s%s\"active\":%s,\"size\":%u,\"sha256\":\"%s\",\"piece\":%u,\"pieces\":%u,\"have\":%u,"
+           "\"missing\":\"%s\",\"probation\":%s}",
+           result ? "\"result\":\"" : "", result ? result : "", result ? "\"," : "", upload.active() ? "true" : "false",
+           (unsigned)upload.size(), upload.sha256(), (unsigned)ctek::Upload::kPiece, (unsigned)upload.pieces(),
+           (unsigned)upload.have(), wanted, onProbation ? "true" : "false");
+}
+
+// A whole decimal (or hex) number from the query; false if absent or not a number.
+static bool numberParam(const String &query, const char *name, unsigned long &out, int base = 10) {
+  const String s = queryParam(query, name);
+  if (s.isEmpty()) return false;
+  char *end;
+  out = strtoul(s.c_str(), &end, base);
+  return *end == 0;
+}
+
+// Reads len bytes of the request body; false if the connection ends or nothing comes for idleMs.
+static bool readBody(WiFiClient &c, uint8_t *dst, size_t len, uint32_t idleMs) {
+  size_t got = 0;
+  uint32_t last = millis();
+  while (got < len) {
+    const int avail = c.available();
+    if (avail > 0) {
+      const int n = c.read(dst + got, std::min(len - got, (size_t)avail));
+      if (n > 0) {
+        got += n;
+        last = millis();
+        continue;
+      }
+    } else if (!c.connected()) {
+      return false;
+    }
+    if (millis() - last > idleMs) return false;
+    delay(1);
+  }
+  return true;
+}
+
+static void handleUpdatePieces(WiFiClient &c, const Request &req, const String &ip) {
+#ifndef OTA_KEY
+  sendJsonCode(c, 501, "{\"error\":\"updates over WiFi are off: no OTA_KEY in secrets.h\"}");
+#else
+  if (queryParam(req.query, "key") != OTA_KEY) {
+    sendJsonCode(c, 403, "{\"error\":\"wrong or missing key\"}");
+    LOG("%s %s refused: wrong key", ip.c_str(), req.path.c_str());
+    return;
+  }
+  const String &path = req.path;
+  char json[800];
+  if (path == "/update/status" && req.method == "GET") {
+    std::lock_guard<std::mutex> lock(uploadMutex);
+    uploadJson(json, sizeof json, nullptr);
+    sendJsonCode(c, 200, json);
+    return;
+  }
+  if (req.method != "POST") {
+    sendJsonCode(c, 405, "{\"error\":\"use POST (GET only for /update/status)\"}");
+    return;
+  }
+  if (path == "/update/abort") {
+    std::lock_guard<std::mutex> lock(uploadMutex);
+    upload.reset();
+    uploadJson(json, sizeof json, "dropped");
+    sendJsonCode(c, 200, json);
+    LOG("%s update: dropped", ip.c_str());
+    return;
+  }
+  if (onProbation) {   // ESP-IDF won't install over a firmware still pending verification
+    sendJsonCode(c, 409, "{\"error\":\"this firmware is on probation: try again once /version says it's valid\"}");
+    return;
+  }
+  if (path == "/update/begin") {
+    unsigned long size = 0;
+    numberParam(req.query, "size", size);
+    const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
+    const char *why = "no partition to update";
+    std::lock_guard<std::mutex> lock(uploadMutex);
+    if (!target || !upload.begin(size, queryParam(req.query, "sha256").c_str(), target->size, &why)) {
+      snprintf(json, sizeof json, "{\"error\":\"%s\"}", why);
+      sendJsonCode(c, 400, json);
+      LOG("%s update: begin refused: %s", ip.c_str(), why);
+      return;
+    }
+    uploadTouchedMs = millis();
+    uploadJson(json, sizeof json, nullptr);
+    sendJsonCode(c, 200, json);
+    LOG("%s update: %u bytes in %u pieces, %u already here", ip.c_str(), (unsigned)upload.size(),
+        (unsigned)upload.pieces(), (unsigned)upload.have());
+    return;
+  }
+  if (path == "/update/piece") {
+    unsigned long i = 0, crc = 0;
+    size_t len;
+    {
+      std::lock_guard<std::mutex> lock(uploadMutex);
+      len = upload.active() && numberParam(req.query, "i", i) ? upload.pieceLength(i) : 0;
+    }
+    if (!len || req.contentLength != len || !numberParam(req.query, "crc", crc, 16)) {
+      snprintf(json, sizeof json, "{\"error\":\"%s\",\"expected\":%u}",
+               !upload.active() ? "no upload started" : !len ? "no such piece" : req.contentLength != len
+                   ? "wrong length for that piece" : "crc missing or not hex",
+               (unsigned)len);
+      sendJsonCode(c, upload.active() ? 400 : 409, json);
+      return;
+    }
+    std::unique_ptr<uint8_t, decltype(&heap_caps_free)> body(static_cast<uint8_t *>(psramAlloc(len)), heap_caps_free);
+    if (!body) {
+      sendJsonCode(c, 503, "{\"error\":\"out of memory\"}");
+      return;
+    }
+    if (!readBody(c, body.get(), len, 15000)) {   // the PC gave up, or the link died: it'll send it again
+      LOG("%s update: piece %u cut short", ip.c_str(), (unsigned)i);
+      return;
+    }
+    std::lock_guard<std::mutex> lock(uploadMutex);
+    const ctek::Upload::Result r = upload.piece(i, body.get(), len, crc);
+    uploadTouchedMs = millis();
+    uploadJson(json, sizeof json, ctek::Upload::describe(r));
+    const bool ok = r == ctek::Upload::kStored || r == ctek::Upload::kDuplicate;
+    sendJsonCode(c, ok ? 200 : r == ctek::Upload::kNoUpload ? 409 : 400, json);
+    if (!ok || upload.have() % 16 == 0 || upload.complete())
+      LOG("%s update: piece %u %s; %u of %u here", ip.c_str(), (unsigned)i, ctek::Upload::describe(r),
+          (unsigned)upload.have(), (unsigned)upload.pieces());
+    return;
+  }
+  if (path == "/update/commit") {
+    std::lock_guard<std::mutex> lock(uploadMutex);
+    if (!upload.complete()) {
+      uploadJson(json, sizeof json, "not all pieces are here");
+      sendJsonCode(c, 409, json);
+      return;
+    }
+    char actual[65];
+    const uint32_t t0 = millis();
+    if (!upload.verify(actual)) {   // the pieces were whole, but not of the image named: start again
+      snprintf(json, sizeof json, "{\"error\":\"the pieces' SHA-256 is %s, not %s: dropped them\"}", actual, upload.sha256());
+      upload.reset();
+      sendJsonCode(c, 409, json);
+      LOG("%s update: SHA-256 mismatch, dropped", ip.c_str());
+      return;
+    }
+    LOG("%s update: all %u bytes here, SHA-256 matches (checked in %u ms); writing to flash", ip.c_str(),
+        (unsigned)upload.size(), (unsigned)(millis() - t0));
+    otaInProgress = true;
+    ledCond.notify_all();      // let /events feeds close
+    frameCond.notify_all();
+    delay(500);                // the capture task finishes its frame and idles
+    esp_camera_deinit();       // no camera DMA while flash is written
+    const uint32_t t1 = millis();
+    const char *error = writeFirmware(upload.image(), upload.size());
+    upload.reset();
+    if (!error) {
+      sendJsonCode(c, 200, "{\"result\":\"installed; restarting\"}");
+      LOG("Firmware update installed (flash written in %.1f s); restarting", (millis() - t1) / 1000.0);
+    } else {
+      snprintf(json, sizeof json, "{\"error\":\"writing flash failed: %s; restarting with the old firmware\"}", error);
+      sendJsonCode(c, 500, json);
+      LOG("Firmware update failed writing flash (%s); restarting", error);
+    }
+    c.flush();
+    delay(500);
+    ESP.restart();   // the camera is stopped either way
+    return;
+  }
+  sendJsonCode(c, 404, "{\"error\":\"no such update request\"}");
+#endif
+}
+
+// Drops an upload left alone for half an hour, from loop(); never waits for the lock.
+static void expireUpload() {
+  std::unique_lock<std::mutex> lock(uploadMutex, std::try_to_lock);
+  if (!lock.owns_lock() || !upload.active() || millis() - uploadTouchedMs < UPLOAD_IDLE_MS) return;
+  LOG("Update: dropped an upload left for %u minutes (%u of %u pieces)", (unsigned)(UPLOAD_IDLE_MS / 60000),
+      (unsigned)upload.have(), (unsigned)upload.pieces());
+  upload.reset();
+}
+
+// Which firmware this is (FW_VERSION, the git commit tools/esp32-ota.ps1 built), and its state:
+// "pending" while on probation, "valid" once confirmed, "undefined" if flashed by USB. If an
+// update was ever taken back, rolled_back names its partition and when that build was made.
+static void handleVersion(WiFiClient &c) {
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  if (running) esp_ota_get_state_partition(running, &state);
+  const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
+  char rolledBack[96] = "null";
+  esp_app_desc_t desc;
+  if (bad && esp_ota_get_partition_description(bad, &desc) == ESP_OK)
+    snprintf(rolledBack, sizeof rolledBack, "{\"partition\":\"%s\",\"built\":\"%s %s\"}", bad->label, desc.date, desc.time);
+  else if (bad)
+    snprintf(rolledBack, sizeof rolledBack, "{\"partition\":\"%s\"}", bad->label);
+  char json[400];
+  const int len = snprintf(json, sizeof json,
+                           "{\"version\":\"%s\",\"built\":\"%s %s\",\"partition\":\"%s\",\"state\":\"%s\","
+                           "\"probation\":%s,\"rolled_back\":%s,\"uptime\":%u}",
+                           FW_VERSION, __DATE__, __TIME__, running ? running->label : "?", otaStateName(state),
+                           onProbation ? "true" : "false", rolledBack, (unsigned)(millis() / 1000));
+  sendJson(c, json, len);
 }
 
 // Sends a file from the microSD card, in chunks (the card lock is held only per chunk).
@@ -1721,6 +2044,7 @@ static void handlePanel(WiFiClient &c, const Request &req, const String &ip) {
 static void handleConnection(WiFiClient &c) {
   Request req;
   if (!readRequest(c, req)) return;
+  requestsServed++;   // one of the signs of health a new firmware needs (checkProbation)
   const String ip = c.remoteIP().toString();
   const String &path = req.path;
   const bool get = req.method == "GET", post = req.method == "POST";
@@ -1729,6 +2053,10 @@ static void handleConnection(WiFiClient &c) {
     sendError(c, 503, "Installing new firmware");
   } else if (post && path == "/update") {
     handleUpdate(c, req, ip);
+  } else if (path.startsWith("/update/")) {
+    handleUpdatePieces(c, req, ip);
+  } else if (get && path == "/version") {
+    handleVersion(c);
   } else if (path == "/calibrate" && (get || post)) {
     handleCalibrate(c, ip, post);
   } else if (!get) {
@@ -1980,6 +2308,9 @@ void setup() {
       ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
   LOG("PSRAM: %u KB, flash: %u KB, CPU: %u MHz", (unsigned)(ESP.getPsramSize() / 1024),
       (unsigned)(ESP.getFlashChipSize() / 1024), (unsigned)getCpuFrequencyMhz());
+  LOG("Firmware %s, built %s %s, running from %s", FW_VERSION, __DATE__, __TIME__,
+      esp_ota_get_running_partition() ? esp_ota_get_running_partition()->label : "?");
+  startProbation();
 
   if (!startCamera()) {
     delay(10000);  // like the Pi service's RestartSec=10
@@ -2092,5 +2423,7 @@ void loop() {
   logStats();
   logStatusToCard();
   checkWiFi();
+  checkProbation();
+  expireUpload();
   serialCommands();
 }

@@ -11,3 +11,5 @@ logs/
 # The CYD display's settings (WiFi password) and its picture previews
 cyd-display/ctek_config.py
 cyd-display/art/preview/
+# The firmware's version, written by tools/esp32-ota.ps1 at each build
+esp32-camera-stream/fw_version.h
