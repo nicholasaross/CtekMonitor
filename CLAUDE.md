@@ -181,8 +181,24 @@ work.
     start and at a new stage, so it gets the exact ones at its next restart or stage.
   - **Tested before:** the C++ on snapshots on the PC, the screen on the PC, and the board
     drawing from a file (209 ms, screenshot matched).
-  - **Seen in the pictures:** today the power LED's ring sits ~3 camera px right of its glow;
-    it was centred on 12 Dec.
+  - **Seen in the pictures:** the power LED's ring sits right of and above its glow. It was
+    already so on 12 Dec (measured 21 Dec, below); the earlier note that it was centred then
+    was wrong.
+- **Ring offsets, measured 21 Dec at 08:43** (glow centroids in snapshots, against `/layout`):
+  - **Power:** the layout is 2.1 px right of and 1.0 px above its glow (1.6 and 0.6 at 21:21 on
+    12 Dec). **Step 7:** 2.9 px right. Steps 1–4, car and AGM: within 0.7 px.
+  - **Since 12 Dec:** every glow moved ~0.5 px left. A fresh affine fit of the model to today's
+    10 lit LEDs moves positions by ~0.5 px and still leaves power 2.0 px and step 7 2.5 px off
+    (rms 1.28 px). The limit is the model, not drift: the step glows' spacing shrinks from 12.3
+    px to 11.6 px left to right, which an affine fit can't follow.
+  - **The reading doesn't suffer:** the reader takes the brightest pixel within 3 px, so power
+    still reads 254. Step 7's disc catches only its glow's edge: 234 against 245 at its centre
+    in the JPEG. In the event log since 12 Dec it read 214–239 lit, against 168; the brightest
+    unlit (motorcycle) 128, against 174.
+  - **The page's SVG draws circles at pixel corners:** half a pixel up and left of the pixel the
+    reader uses. The CYD's panel (`ctek_panel.cpp`) uses pixel centres and is right.
+  - **The user chose to leave both as they are** (21 Dec): no half-pixel fix to the page and no
+    recalibration. Revisit only if step 7's lit readings come near 168.
 - **My `/snaps` request stalled the ESP32, 13:42–13:57:33.** The listing held the card's lock
   for ~15 min (thousands of pictures).
   - **What waited:** from 13:51:31, writing the change to Absorption stalled the capture task,
